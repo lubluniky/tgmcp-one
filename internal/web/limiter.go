@@ -12,18 +12,32 @@ import (
 
 const (
 	// passwordAttemptEvery and passwordAttemptBurst limit the password
-	// attempts of one source: a burst, then one attempt per interval.
-	passwordAttemptEvery = 10 * time.Second
+	// attempts of one source: 5 at once, for an owner who mistypes, then one
+	// a minute, which is 1,440 a day.
+	passwordAttemptEvery = time.Minute
 	passwordAttemptBurst = 5
-	// passwordCeilingEvery and passwordCeilingBurst are the second line: the
-	// attempts of all sources together. Generous, so that one source, or a
-	// few, cannot use it up and lock the owner out; it bounds what an
-	// attacker with very many addresses gets.
-	passwordCeilingEvery = 2 * time.Second
-	passwordCeilingBurst = 60
+	// passwordCeilingSources sizes the second line, the ceiling over the
+	// attempts of all sources together: it is the limit of one source, 24
+	// times. That makes 120 attempts at once, then one every 2.5 seconds.
+	//
+	// So the ceiling never refuses what 24 sources do within their own
+	// limits: 23 sources that guess as fast as they may, for as long as they
+	// like, do not take one attempt from the owner. More sources than that,
+	// or a peer that passes for a new source in every request (see
+	// passwordSourceOf), can use the ceiling up and keep the owner from
+	// signing in with the password, as long as they go on; the login link of
+	// "tgmcp open" is not limited here. What all of them get together is what
+	// the ceiling lets through: 34,560 attempts a day after the first 120.
+	passwordCeilingSources = 24
+	passwordCeilingEvery   = passwordAttemptEvery / passwordCeilingSources
+	passwordCeilingBurst   = passwordAttemptBurst * passwordCeilingSources
 	// maxPasswordSources bounds the table of sources. Sources that do not
 	// fit share one bucket.
 	maxPasswordSources = 1024
+
+	// loopbackSource is the source of the requests that come from this
+	// machine, whichever of its loopback addresses they use.
+	loopbackSource = "loopback"
 )
 
 // passwordLimiter limits password attempts per source, so that the wrong
@@ -92,6 +106,14 @@ func (l *passwordLimiter) allow(source string, now time.Time) bool {
 // is configured, the client the local reverse proxy names. X-Forwarded-For is
 // honored only then: anybody else could put any address there.
 //
+// So can a program on this machine that is not the proxy: the two cannot be
+// told apart. Such a program has a new source in every request if it likes,
+// and is held by the ceiling alone.
+//
+// This machine is one source, whatever loopback address a request comes from
+// or the proxy names: a local program can connect from ::1 as well as from
+// 127.0.0.1, and on Linux from any other address of 127.0.0.0/8.
+//
 // An IPv6 source is its /64, which is what one customer usually gets: a
 // single machine has more addresses in it than the table has room for.
 func (s *server) passwordSourceOf(r *http.Request) string {
@@ -104,6 +126,9 @@ func (s *server) passwordSourceOf(r *http.Request) string {
 		if forwarded, ok := lastForwardedFor(r); ok {
 			addr = forwarded
 		}
+	}
+	if addr.IsLoopback() {
+		return loopbackSource
 	}
 	if addr.Is6() {
 		if prefix, err := addr.WithZone("").Prefix(64); err == nil {

@@ -18,7 +18,10 @@ const maxEventStreams = 32
 //
 // The stream starts with a comment, once the subscription is active, and
 // carries a comment every keep-alive interval. It ends when the browser goes
-// away, when the manager closes, and when the sessions are signed out.
+// away, when the manager closes, and when the session it was opened with
+// ends: at once when that session is signed out, alone or with others, or is
+// dropped to make room for a new one, and within a keep-alive interval when
+// it expires.
 func (s *server) handleEvents(w http.ResponseWriter, r *http.Request) {
 	if s.streams.Add(1) > maxEventStreams {
 		s.streams.Add(-1)
@@ -33,10 +36,12 @@ func (s *server) handleEvents(w http.ResponseWriter, r *http.Request) {
 
 	events, cancel := s.deps.Manager.Subscribe()
 	defer cancel()
-	// The session was checked when the stream was opened. When sessions are
-	// signed out in bulk the stream ends, and the page has to come back with
-	// a session that still exists.
-	revoked := s.sessions.revocation()
+	// The session was checked when the stream was opened, and the stream is
+	// good for as long as that session is: after it the page has to come back
+	// with a session that exists. The stream itself does not extend the
+	// session, only requests do.
+	sessionID := s.sessionID(r)
+	ended := s.sessions.watch(sessionID, s.now())
 
 	h := w.Header()
 	h.Set("Content-Type", "text/event-stream")
@@ -61,7 +66,7 @@ func (s *server) handleEvents(w http.ResponseWriter, r *http.Request) {
 		select {
 		case <-r.Context().Done():
 			return
-		case <-revoked:
+		case <-ended:
 			return
 		case n, ok := <-events:
 			if !ok {
@@ -76,6 +81,11 @@ func (s *server) handleEvents(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		case <-keepAlive.C:
+			// Nothing removes an expired session until somebody looks it up,
+			// and on an idle page nobody else does.
+			if !s.sessions.exists(sessionID, s.now()) {
+				return
+			}
 			if !send(": keep-alive\n\n") {
 				return
 			}

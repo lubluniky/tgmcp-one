@@ -4,11 +4,14 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"golang.org/x/time/rate"
 )
 
 // forwardedFor makes a request look like one the local reverse proxy passed
@@ -111,9 +114,14 @@ func TestPasswordSource(t *testing.T) {
 		return e.s.passwordSourceOf(r)
 	}
 
-	// Without a public URL there is no reverse proxy to believe.
-	require.Equal(t, "127.0.0.1", source("127.0.0.1:5000", "203.0.113.7"))
+	// Without a public URL there is no reverse proxy to believe, and this
+	// machine is one source, whichever loopback address the peer has.
+	for _, remote := range []string{"127.0.0.1:5000", "127.0.0.2:5000", "127.255.255.254:5000", "[::1]:5000", "[::ffff:127.0.0.1]:5000", "[::ffff:127.9.9.9]:5000"} {
+		require.Equal(t, loopbackSource, source(remote), remote)
+		require.Equal(t, loopbackSource, source(remote, "203.0.113.7"), remote)
+	}
 	require.Equal(t, "203.0.113.9", source("203.0.113.9:5000", "198.51.100.4"))
+	require.Equal(t, "203.0.113.9", source("203.0.113.9:5000", "127.0.0.1"))
 
 	_, err := e.store.UpdateSettings(func(s *storeSettings) error { s.PublicURL = "https://tg.example.com"; return nil })
 	require.NoError(t, err)
@@ -135,10 +143,17 @@ func TestPasswordSource(t *testing.T) {
 		{"127.0.0.1:5000", []string{"2001:db8:1:2:3:4:5:6"}, "2001:db8:1:2::/64"},
 		{"127.0.0.1:5000", []string{"[2001:db8:1:2::9]:443"}, "2001:db8:1:2::/64"},
 		// A direct local request, and a header that names no address.
-		{"127.0.0.1:5000", nil, "127.0.0.1"},
-		{"127.0.0.1:5000", []string{"unknown"}, "127.0.0.1"},
-		{"127.0.0.1:5000", []string{"203.0.113.7, "}, "127.0.0.1"},
-		{"127.0.0.1:5000", []string{""}, "127.0.0.1"},
+		{"127.0.0.1:5000", nil, loopbackSource},
+		{"127.0.0.2:5000", nil, loopbackSource},
+		{"[::1]:5000", nil, loopbackSource},
+		{"127.0.0.1:5000", []string{"unknown"}, loopbackSource},
+		{"127.0.0.1:5000", []string{"203.0.113.7, "}, loopbackSource},
+		{"127.0.0.1:5000", []string{""}, loopbackSource},
+		// A client of the proxy on this machine is this machine as well.
+		{"127.0.0.1:5000", []string{"127.0.0.1"}, loopbackSource},
+		{"127.0.0.1:5000", []string{"203.0.113.7, 127.8.9.10"}, loopbackSource},
+		{"[::1]:5000", []string{"::1"}, loopbackSource},
+		{"127.0.0.1:5000", []string{"[::ffff:127.0.0.3]:4711"}, loopbackSource},
 		// Anybody else is its own TCP address, whatever it claims.
 		{"203.0.113.9:5000", []string{"198.51.100.4"}, "203.0.113.9"},
 		{"203.0.113.9:5000", []string{"127.0.0.1"}, "203.0.113.9"},
@@ -222,4 +237,148 @@ func TestPasswordCeiling(t *testing.T) {
 	require.False(t, l.allow("198.51.100.99", now))
 	// It refills.
 	require.True(t, l.allow("198.51.100.99", now.Add(passwordCeilingEvery)))
+}
+
+// Every loopback address is this machine. Each used to be a source with
+// attempts of its own, and on Linux a local program can connect from any
+// address of 127.0.0.0/8: more addresses than the ceiling has attempts.
+func TestLoopbackPeersShareOneSource(t *testing.T) {
+	e := newEnv(t)
+	require.NoError(t, e.store.SetAdminPassword("correct horse battery"))
+	const wrong = `{"password":"a wrong guess"}`
+	peers := []string{"127.0.0.1:40000", "127.0.0.2:40000", "[::1]:40000", "[::ffff:127.0.0.1]:40000", "127.200.7.9:40000"}
+	require.Len(t, peers, passwordAttemptBurst)
+
+	// One attempt each, and the burst of this machine is spent, whatever
+	// address they claim to speak for: there is no public URL, so no proxy.
+	for i, peer := range peers {
+		rec := e.serveFrom(peer, wrong, forwardedFor(fmt.Sprintf("198.51.100.%d", i+1)))
+		require.Equal(t, http.StatusUnauthorized, rec.Code, peer)
+	}
+	for i, peer := range peers {
+		rec := e.serveFrom(peer, wrong, forwardedFor(fmt.Sprintf("192.0.2.%d", i+1)))
+		require.Equal(t, http.StatusTooManyRequests, rec.Code, peer)
+		// The interval of one source, in seconds.
+		require.Equal(t, strconv.Itoa(int(passwordAttemptEvery/time.Second)), rec.Header().Get("Retry-After"))
+	}
+	// A peer from the network is another source.
+	require.Equal(t, http.StatusUnauthorized, e.serveFrom("192.168.1.20:40000", wrong).Code)
+
+	// One attempt comes back per interval, for all of them together.
+	e.clock.Advance(passwordAttemptEvery - time.Second)
+	require.Equal(t, http.StatusTooManyRequests, e.serveFrom(peers[1], wrong).Code)
+	e.clock.Advance(time.Second)
+	require.Equal(t, http.StatusUnauthorized, e.serveFrom(peers[1], wrong).Code)
+	for _, peer := range peers {
+		require.Equal(t, http.StatusTooManyRequests, e.serveFrom(peer, wrong).Code, peer)
+	}
+}
+
+// The numbers that are written out in the comments of limiter.go and in the
+// documentation: whoever changes a limit has to change them there too.
+func TestPasswordLimitNumbers(t *testing.T) {
+	const day = 24 * time.Hour
+	require.Equal(t, 5, passwordAttemptBurst)
+	require.Equal(t, time.Minute, passwordAttemptEvery)
+	require.EqualValues(t, 1440, day/passwordAttemptEvery)
+
+	require.Equal(t, 24, passwordCeilingSources)
+	require.Equal(t, 120, passwordCeilingBurst)
+	require.Equal(t, 2500*time.Millisecond, passwordCeilingEvery)
+	require.EqualValues(t, 34560, day/passwordCeilingEvery)
+	// The ceiling is the limit of one source, taken that many times, and the
+	// division of the interval loses nothing.
+	require.Equal(t, passwordAttemptBurst*passwordCeilingSources, passwordCeilingBurst)
+	require.Equal(t, passwordAttemptEvery, passwordCeilingEvery*passwordCeilingSources)
+}
+
+// simulationStart is where the simulations below start their clock.
+var simulationStart = time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
+
+// The ceiling used to be 60 attempts at once and one every 2 seconds, over
+// sources that had 5 at once and one every 10 seconds each: 12 sources
+// emptied it at a stroke, and 5 took all that came back.
+//
+// Now a number of sources guess for an hour, each as fast as its own limit
+// allows, and the owner, one more source, does the same from the first
+// moment, which is the worst one: all the bursts at once. The ceiling must
+// not refuse anybody a single attempt that the limit of the source allows.
+func TestFloodingSourcesDoNotReachTheCeiling(t *testing.T) {
+	type source struct {
+		name string
+		// own is the limit of the source alone: what it would be allowed if
+		// there were no ceiling.
+		own     *rate.Limiter
+		allowed int
+	}
+	for _, flooders := range []int{20, passwordCeilingSources - 1} {
+		t.Run(fmt.Sprintf("%d sources and the owner", flooders), func(t *testing.T) {
+			l := newPasswordLimiter()
+			// The owner is the last one: at every moment the others have
+			// taken what they could before the owner asks.
+			sources := make([]*source, flooders+1)
+			for i := range sources {
+				sources[i] = &source{name: fmt.Sprintf("198.51.100.%d", i+1), own: newSourceLimiter()}
+			}
+			for elapsed := time.Duration(0); elapsed <= time.Hour; elapsed += time.Second {
+				now := simulationStart.Add(elapsed)
+				for _, src := range sources {
+					// Until the limit of the source refuses, that attempt
+					// included: a refused one must take nothing either.
+					for {
+						want := src.own.AllowN(now, 1)
+						if got := l.allow(src.name, now); got != want {
+							require.FailNowf(t, "the ceiling was reached", "%s after %s: allowed %t, its own limit says %t",
+								src.name, elapsed, got, want)
+						}
+						if !want {
+							break
+						}
+						src.allowed++
+					}
+				}
+			}
+			for _, src := range sources {
+				require.Equal(t, passwordAttemptBurst+int(time.Hour/passwordAttemptEvery), src.allowed, src.name)
+			}
+		})
+	}
+}
+
+// A peer that has a new source in every request is held by the ceiling
+// alone. A program on this machine can be that peer when a public URL is
+// set: it names the address it likes, as the local reverse proxy does, and
+// the two cannot be told apart. This is what it gets in a day, next to a peer
+// from the network, which is one source whatever it names.
+func TestRotatingSourcesGetTheCeilingAndNoMore(t *testing.T) {
+	e := newEnv(t)
+	_, err := e.store.UpdateSettings(func(s *storeSettings) error { s.PublicURL = "https://tg.example.com"; return nil })
+	require.NoError(t, err)
+	local := httptest.NewRequest(http.MethodPost, "/auth/login", nil)
+	local.RemoteAddr = "127.0.0.1:40000"
+	remote := httptest.NewRequest(http.MethodPost, "/auth/login", nil)
+	remote.RemoteAddr = "203.0.113.9:40000"
+
+	const day = 24 * time.Hour
+	rotating, single := newPasswordLimiter(), newPasswordLimiter()
+	var gotRotating, gotSingle int
+	// An attempt every second: more than twice what the ceiling refills.
+	for n := 0; n <= int(day/time.Second); n++ {
+		now := simulationStart.Add(time.Duration(n) * time.Second)
+		named := netip.AddrFrom4([4]byte{198, byte(n >> 16), byte(n >> 8), byte(n)}).String()
+		local.Header.Set("X-Forwarded-For", named)
+		remote.Header.Set("X-Forwarded-For", named)
+		if rotating.allow(e.s.passwordSourceOf(local), now) {
+			gotRotating++
+		}
+		if single.allow(e.s.passwordSourceOf(remote), now) {
+			gotSingle++
+		}
+	}
+	// The burst and then the refill of a day: 5 + 1,440 for one source, and
+	// 120 + 34,560 for all sources together. Before the limits were resized
+	// the ceiling let 43,200 a day through, after the first 60.
+	require.Equal(t, passwordAttemptBurst+int(day/passwordAttemptEvery), gotSingle)
+	require.Equal(t, passwordCeilingBurst+int(day/passwordCeilingEvery), gotRotating)
+	require.Less(t, gotRotating, 43200)
 }

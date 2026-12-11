@@ -50,6 +50,8 @@ func (s *server) allowPasswordAttempt(w http.ResponseWriter, r *http.Request) bo
 	if s.passwords.allow(s.passwordSourceOf(r), s.now()) {
 		return true
 	}
+	// The interval of one source: after it, the limit of the source itself
+	// allows an attempt again.
 	w.Header().Set("Retry-After", strconv.Itoa(int(passwordAttemptEvery/time.Second)))
 	s.rejections.Do(func() { s.log.Warn("password attempt rate limited") })
 	writeError(w, http.StatusTooManyRequests, "rate_limited", "Too many password attempts. Wait a little and try again.")

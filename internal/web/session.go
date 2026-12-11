@@ -60,6 +60,9 @@ type session struct {
 	expires time.Time
 	// cookieSent is when the cookie was last sent to the browser.
 	cookieSent time.Time
+	// ended is closed when the session leaves the table, whatever the reason.
+	// The event streams that were opened with the session watch it.
+	ended chan struct{}
 }
 
 // sessionState is what a request presented.
@@ -75,33 +78,25 @@ const (
 )
 
 // sessionTable holds the admin sessions in memory: they do not survive a
-// restart of the daemon. Expired entries are removed lazily; there is no
-// background goroutine.
+// restart of the daemon. Expired entries are removed lazily, when they are
+// looked up or a session is created; there is no background goroutine.
 type sessionTable struct {
 	mu       sync.Mutex
 	sessions map[secretKey]*session
-	// revoked is closed, and replaced, when sessions are closed in bulk. The
-	// event streams watch it: a stream that was opened with a session must
-	// not go on after "sign out all sessions".
-	revoked chan struct{}
 }
 
 func newSessionTable() *sessionTable {
-	return &sessionTable{sessions: map[secretKey]*session{}, revoked: make(chan struct{})}
+	return &sessionTable{sessions: map[secretKey]*session{}}
 }
 
-// revocation returns a channel that is closed the next time sessions are
-// closed in bulk.
-func (t *sessionTable) revocation() <-chan struct{} {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	return t.revoked
-}
-
-// revoke ends the open event streams. The caller holds t.mu.
-func (t *sessionTable) revoke() {
-	close(t.revoked)
-	t.revoked = make(chan struct{})
+// drop takes a session out of the table and ends the event streams that were
+// opened with it. Every removal goes through here: a session is in the table
+// exactly as long as its ended channel is open. The caller holds t.mu.
+func (t *sessionTable) drop(hash secretKey) {
+	if sess, ok := t.sessions[hash]; ok {
+		delete(t.sessions, hash)
+		close(sess.ended)
+	}
 }
 
 // create opens a session and returns its ID and its key.
@@ -116,7 +111,7 @@ func (t *sessionTable) create(now time.Time) (id, key string, err error) {
 	defer t.mu.Unlock()
 	for key, sess := range t.sessions {
 		if !now.Before(sess.expires) {
-			delete(t.sessions, key)
+			t.drop(key)
 		}
 	}
 	for len(t.sessions) >= maxSessions {
@@ -127,12 +122,13 @@ func (t *sessionTable) create(now time.Time) (id, key string, err error) {
 				oldest, oldestExpiry = key, sess.expires
 			}
 		}
-		delete(t.sessions, oldest)
+		t.drop(oldest)
 	}
 	t.sessions[sha256.Sum256([]byte(id))] = &session{
 		key:        sha256.Sum256([]byte(key)),
 		expires:    now.Add(sessionTTL),
 		cookieSent: now,
+		ended:      make(chan struct{}),
 	}
 	return id, key, nil
 }
@@ -149,7 +145,7 @@ func (t *sessionTable) lookup(id string, now time.Time) *session {
 		return nil
 	}
 	if !now.Before(sess.expires) {
-		delete(t.sessions, hash)
+		t.drop(hash)
 		return nil
 	}
 	return sess
@@ -161,6 +157,23 @@ func (t *sessionTable) exists(id string, now time.Time) bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	return t.lookup(id, now) != nil
+}
+
+// watch returns a channel that is closed when the session with the ID ends:
+// when it is signed out, when it is dropped to make room, and when somebody
+// finds it expired. Nothing looks at an idle session, so a watcher that must
+// notice the expiry has to ask exists from time to time. If there is no live
+// session with the ID, the channel is closed already. Like exists, watch does
+// not extend the session.
+func (t *sessionTable) watch(id string, now time.Time) <-chan struct{} {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if sess := t.lookup(id, now); sess != nil {
+		return sess.ended
+	}
+	ended := make(chan struct{})
+	close(ended)
+	return ended
 }
 
 // touch validates a session ID with its session key and extends the session.
@@ -189,7 +202,7 @@ func (t *sessionTable) touch(id, key string, now time.Time) (state sessionState,
 func (t *sessionTable) remove(id string) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	delete(t.sessions, sha256.Sum256([]byte(id)))
+	t.drop(sha256.Sum256([]byte(id)))
 }
 
 // removeOthers closes every session except keep.
@@ -199,12 +212,9 @@ func (t *sessionTable) removeOthers(keep string) {
 	defer t.mu.Unlock()
 	for key := range t.sessions {
 		if key != keepKey {
-			delete(t.sessions, key)
+			t.drop(key)
 		}
 	}
-	// The stream of the session that stays ends as well; its page opens a
-	// new one.
-	t.revoke()
 }
 
 // removeAll closes every session and returns how many there were.
@@ -212,8 +222,9 @@ func (t *sessionTable) removeAll() int {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	n := len(t.sessions)
-	clear(t.sessions)
-	t.revoke()
+	for key := range t.sessions {
+		t.drop(key)
+	}
 	return n
 }
 
