@@ -40,7 +40,8 @@ type Deps struct {
 	Audit   *audit.Log
 	Logger  *slog.Logger
 	// DataDir is the tgmcp data directory (config.Paths.Home). Tools must never
-	// read or send files from it, except from the downloads directory.
+	// read or send files from it, except from the download directory of the
+	// account a call acts on.
 	DataDir string
 }
 

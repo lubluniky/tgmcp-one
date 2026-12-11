@@ -43,9 +43,25 @@ to `%LOCALAPPDATA%\Programs\tgmcp` on Windows.
 Windows is not tested yet: the code builds for Windows, and CI compiles it,
 but tgmcp has never been run on a real Windows machine. Reports are welcome.
 
+**Verify a download.** From v0.1.1 on, every file of a release, `SHA256SUMS`
+included, has a build provenance attestation: a signed statement that the
+release workflow of this repository built it from the tagged commit. Check a
+file with the GitHub CLI:
+
+```sh
+gh attestation verify tgmcp_linux_amd64.tar.gz --repo lubluniky/tgmcp-one
+```
+
+It fails for a file that was changed or that this workflow did not build.
+`SHA256SUMS` alone only shows that a download is complete, since it comes from
+the same place as the archives. The files of v0.1.0 have no attestation.
+
 ### Build from source
 
-You need Go 1.25 or newer.
+You need Go 1.26.12 or newer; use the newest patch release of your Go line.
+`make build` uses the Go that is installed and never downloads another one,
+and the binary contains that Go's standard library, with the security fixes
+it has and no others.
 
 ```sh
 git clone https://github.com/lubluniky/tgmcp-one
@@ -157,18 +173,21 @@ from another one, see [Running on a server](#running-on-a-server).
 The set of tools depends on the access level, so the reliable list is the one
 your client shows after connecting (`/mcp` in Claude Code, the tools icon in
 Claude Desktop, the MCP settings in Cursor). Tools above the caller's access
-level are not offered at all.
+level are not offered at all; the two options named in the table below are
+refused when called.
 
 `get_updates` and `wait_for_messages` return what arrives while the daemon
-runs; a client that wants to react to new messages can build on them.
+runs; a client that wants to react to new messages can build on them. When
+Telegram skips updates that cannot be fetched afterwards, typically for a busy
+group after hours offline, both tools say so and name the chat.
 
 ## Access levels and accounts
 
 | Level | Allows |
 |---|---|
 | `read` | Only tools that do not change anything. |
-| `write` | Also additive changes: sending, editing own messages, marking as read, reacting, joining chats, … |
-| `full` | Also destructive tools: deleting messages or chats, leaving chats, banning, blocking, … |
+| `write` | Also changes that add or edit: sending, editing messages the account may edit (its own, and in channels the posts it has the right to edit), marking as read, reacting, pinning, joining chats, saving contacts, editing a chat or the account's own profile, … An edit replaces what was there: an empty description, last name or bio erases it, and saving a contact that already exists renames it. |
+| `full` | Also what cannot be undone or gives private data away: deleting messages or chats, leaving chats, banning, blocking, … and two options of `write` tools: unpinning all messages of a chat at once (`unpin_message` with `all`) and showing your phone number to a contact (`add_contact` with `share_phone`). |
 
 - A token has one level and can be limited to some accounts
   (`--account ID`, repeatable). Without `--account` it covers all of them.
@@ -180,11 +199,14 @@ runs; a client that wants to react to new messages can build on them.
 
 Limits that apply to every caller:
 
-- **Files.** A tool can send a local file only from the account's download
-  folder (`downloads/<id>/` in the data directory, where downloaded media is
-  saved) and from the directories listed in `TGMCP_UPLOAD_DIRS`. A public file
-  can be sent by URL instead: Telegram fetches it, tgmcp never does. The data
-  directory itself — sessions, settings — can never be sent.
+- **Files.** A tool can send a local file only from the download folder of the
+  account it acts on (`downloads/<id>/` in the data directory, where
+  downloaded media is saved) and from the directories listed in
+  `TGMCP_UPLOAD_DIRS`. A public file can be sent by URL instead: Telegram
+  fetches it, tgmcp never does. Nothing else in the data directory — sessions,
+  settings, what your other accounts downloaded — can ever be sent, even if
+  `TGMCP_UPLOAD_DIRS` names the data directory or a directory that contains
+  it.
 - **Downloads.** A file of up to 200 MB can be downloaded; a download folder
   holds at most 5 GB. Delete files from it to free space.
 - **Concurrency.** One token (and all stdio clients together) can have at most
@@ -274,9 +296,16 @@ get in with:
   or removing the password asks for the current one, and **Sign out all
   sessions** in the settings ends every browser session at once.
 
-Password attempts are limited per client address. Behind a reverse proxy the
-client address is taken from `X-Forwarded-For` only when the proxy runs on the
-same machine and the public URL is set; otherwise all clients share one limit.
+Password attempts are limited per client address: five at once, then one a
+minute. All addresses together get 120 at once, then one every 2.5 seconds.
+That is the limit of 24 addresses, so up to 23 that guess without pause do not
+get in your way; more than that can keep the password sign-in refused for as
+long as they go on, while `tgmcp open` works regardless. Requests from the
+machine itself count as one address. Behind a reverse proxy the client address
+is taken from `X-Forwarded-For` only when the proxy runs on the same machine
+and the public URL is set; otherwise all clients share one limit. A program on
+the same machine can pose as that proxy and name any address it likes, so only
+the limit for all addresses together holds it.
 
 The command line (`tgmcp status`, `tgmcp token …`) only works on the machine
 where the daemon runs, as the user that owns the data directory. With the
@@ -302,8 +331,8 @@ you; in that case end the old process yourself.
 | `TGMCP_LISTEN` | Listen address of the daemon, instead of the one saved in the settings. Default `127.0.0.1:8484`. `serve --listen` takes precedence. |
 | `TGMCP_PUBLIC_URL` | External base URL behind a reverse proxy, e.g. `https://tg.example.com`, instead of the one saved in the settings. |
 | `TGMCP_API_ID`, `TGMCP_API_HASH` | Telegram API credentials, instead of the ones saved in the settings. Used only when both are set. |
-| `TGMCP_UPLOAD_DIRS` | Extra directories (absolute paths, separated like `PATH`) from which files may be sent, besides each account's download folder. Relative entries are ignored. |
-| `TGMCP_STDIO_ANY_FILE` | `1` lets local stdio clients send any file you can read (never the tgmcp data directory). Off by default, see [Security](#security). |
+| `TGMCP_UPLOAD_DIRS` | Extra directories (absolute paths, separated like `PATH`) from which files may be sent, besides the download folder of the account in use. Relative entries are ignored. A directory that contains the data directory does not open it. |
+| `TGMCP_STDIO_ANY_FILE` | `1` lets local stdio clients send any file you can read (never the tgmcp data directory, except the download folder of the account in use). Off by default, see [Security](#security). |
 | `TGMCP_LOG_LEVEL` | `debug`, `info` (default), `warn` or `error`. |
 | `TGMCP_FAKE` | `1` replaces Telegram with in-memory fake accounts, for development. Never connects to Telegram. |
 
@@ -322,7 +351,8 @@ state.json                   settings, account records, token hashes
 accounts/<id>/session.json   the Telegram session: full access to the account
 accounts/<id>/peers.db       cache of chats and users
 downloads/<id>/              media you asked tgmcp to download
-audit.jsonl                  log of MCP tool calls
+audit.jsonl, audit.jsonl.1   log of MCP tool calls; a file is closed at 10 MB,
+                             one older file is kept
 daemon.log                   log of the background daemon
 runtime.json, daemon.lock    exist while the daemon runs
 ```
@@ -331,7 +361,9 @@ runtime.json, daemon.lock    exist while the daemon runs
   sessions; treat it like a password. Do not run two copies of the same
   session at once.
 - **Remove an account:** remove it in the admin UI. That also ends the session
-  on Telegram's side.
+  on Telegram's side if Telegram can be reached within a few seconds; if not,
+  tgmcp logs a warning and the session stays listed in Telegram (Settings →
+  Devices) until you terminate it there.
 - **Remove everything:** remove the accounts in the UI, `tgmcp stop`, delete
   the directory. If the directory is already gone, end the sessions from a
   Telegram app: Settings → Devices.
@@ -362,9 +394,10 @@ tgmcp gives software the keys to your Telegram account. Be deliberate about it.
   but a loopback port is reachable by every local user, and a browser sends
   cookies to any port of a host. tgmcp is built for that: an admin session
   needs a cookie *and* a key that only its own page can read, the sign-in link
-  never appears in a process list, and the command line refuses to talk to a
-  program that merely occupies the daemon's port. Still, prefer a machine you
-  do not share.
+  never appears in a process list, and the command line and the stdio bridge
+  refuse to talk to a program that merely occupies the daemon's port: before
+  every request it has to prove, on that connection, that it is the daemon.
+  Still, prefer a machine you do not share.
 - **Network.** By default tgmcp listens on `127.0.0.1` only, and everything
   except a health check and static assets needs authentication. If you make it
   reachable from a network, use TLS: the admin UI can sign in to Telegram
@@ -373,7 +406,8 @@ tgmcp gives software the keys to your Telegram account. Be deliberate about it.
   by which token, on which account and chat, and whether it failed. Message
   texts and tool arguments are not recorded; the error text of a failed call
   is, and it can name things from the call such as a button caption or a
-  local file path.
+  local file path. An invite link or a phone number passed as a chat is not
+  repeated in an error; a chat ID or an @username can be.
 - **Telegram's rules.** tgmcp is an unofficial client using your own
   `api_id`. Your use is subject to the Telegram
   [Terms of Service](https://telegram.org/tos) and
@@ -391,7 +425,7 @@ To report a vulnerability, see [SECURITY.md](SECURITY.md).
 ## Development
 
 ```sh
-make test      # go test -race -count=1 ./...
+make test      # go test -race -count=1 ./... (needs a C compiler for the race detector)
 make vet
 make dev       # offline daemon with fake accounts in ./.tgmcp (TGMCP_FAKE=1)
 ```
@@ -400,6 +434,9 @@ The architecture, the process model and the security rules of the code base
 are described in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). Checks that
 need a real Telegram account, and which of them have been done, are listed in
 [docs/LIVE_CHECKLIST.md](docs/LIVE_CHECKLIST.md).
+
+CI runs build, vet and the tests on Linux and macOS with the newest patch
+release of Go 1.26 and 1.27, and govulncheck on every push and every week.
 
 ## License
 

@@ -1,6 +1,6 @@
 module github.com/lubluniky/tgmcp-one
 
-go 1.26.0
+go 1.26.12
 
 require (
 	github.com/gotd/contrib v0.26.0

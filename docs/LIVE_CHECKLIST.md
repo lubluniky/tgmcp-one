@@ -127,6 +127,13 @@ session and terminate it.
       log; one started through the relays stayed and stopped on request.)
 - [ ] Docker image, systemd unit and CI workflow: not exercised since the
       session, launcher and health-proof changes.
+- [ ] `get_updates` after hours offline: a busy supergroup gives a
+      `missed_updates` event and a note; late messages carry their own
+      `time`. Checked against gotd's fake Telegram only.
+- [ ] Account lifecycle under a real connection: cancel a login while it
+      signs in, remove an account that is still connecting, reload the
+      settings while a client is slow to stop. Checked against gotd's fake
+      Telegram only.
 - [ ] Windows: install with `install.ps1`, sign in, connect a stdio client,
       restart and stop the daemon. tgmcp has never run on a real Windows
       machine.

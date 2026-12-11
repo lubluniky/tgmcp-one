@@ -57,6 +57,7 @@ everything else talks to it:
 | `internal/web` | Admin UI, REST API, control API, HTTP security. |
 | `internal/daemon` | Process wiring, runtime file, lock, background start. |
 | `internal/bridge` | `tgmcp stdio`: stdio ⇄ HTTP proxy. |
+| `internal/proven` | HTTP requests to the daemon on a connection whose peer proved to be the daemon; used by the CLI and the bridge. |
 | `internal/cli`, `cmd/tgmcp` | Command line. |
 
 ## Frozen contracts
@@ -70,8 +71,9 @@ comments in the code — they are the specification:
 - `internal/config/paths.go`, `internal/store/store.go`, `internal/audit/audit.go`.
 - Constructors: `tgcore.New`, `mcpserver.NewHTTPHandler`, `web.New`,
   `readtools.Register`, `writetools.Register`, `daemon.Run`,
-  `daemon.ReadRuntime`, `daemon.EnsureRunning`, `daemon.Runtime`, `bridge.Run`,
-  `cli.Execute`.
+  `daemon.ReadRuntime`, `daemon.EnsureRunning`, `daemon.Runtime`, `bridge.Run`
+  (its `Options.AdminSecret` is required, and `Options.Refresh` returns the
+  admin secret too), `cli.Execute`.
 - `internal/toolkit`: `Registry`, `Register`, `Spec`, `Handler`, `Call` and its
   methods, `Principal`, `UserError`, `TranslateError`, `EntitiesFrom`, `PeerID`,
   `FormatTime`, `RenderPeer`, `RenderMessage`, `RenderMessages`, `SentMessages`.
@@ -117,7 +119,7 @@ state.json                 settings, account records, token hashes
 runtime.json               pid, URL and per-process secrets of the running daemon
 daemon.lock  daemon.log    single-instance lock, background log
 open-*.html                launcher pages of `tgmcp open` (0600, removed within minutes)
-audit.jsonl                MCP tool calls
+audit.jsonl  audit.jsonl.1 MCP tool calls; rotated at 10 MB, one older file kept
 accounts/<id>/session.json gotd session = full access to the account
 accounts/<id>/peers.db     peer cache, updates state (bbolt)
 downloads/<id>/            downloaded media
@@ -136,11 +138,24 @@ cannot send one. The server keeps only hashes of both.
 
 ### Trusting the daemon
 
-`runtime.json` can be stale: the daemon died and another local program listens
-on its port. The CLI and the stdio bridge therefore challenge the address
-before sending it anything: `GET /healthz?nonce=…` must return
-`core.HealthProof(admin secret, nonce)`. A program that cannot answer is
-treated as "not running".
+`runtime.json` can be stale, and can turn stale at any moment: the daemon died
+and another local program listens on its port. A check of the address says
+nothing about the next connection to it. The CLI and the stdio bridge
+therefore give every request a connection of its own (`internal/proven`), and
+on that connection the peer first answers a challenge: `GET /healthz?nonce=…`
+must return `core.HealthProof(admin secret, nonce)`. Only then is the request
+written — the admin secret, the local token, the message of an MCP client — to
+that same connection, and its response read from it; a second connection is
+never opened for a request. A program that cannot answer gets the challenge
+and nothing else. To the CLI it is "not running"; the bridge looks for the
+daemon again and, if there is none, answers the MCP client with an error. A
+message is sent again only if it certainly was not sent.
+
+The proof shows that the peer can answer the challenge, not that the request
+is bound to the secret: a program that could take connections meant for a
+*living* daemon and pass the challenge on to it would get through. That is not
+possible on a loopback listen address, which only the daemon holds while it
+runs.
 
 The one-time login link is never passed to another process as an argument
 (`ps` shows arguments to every local user): `tgmcp open` writes a 0600
@@ -166,9 +181,11 @@ requirements, not suggestions.
 7. Tools must not read or write arbitrary local paths or fetch arbitrary URLs
    from the daemon host on behalf of an MCP caller — the stdio bridge included:
    the model behind it reads messages written by strangers. Files are sent
-   only from the download directory and `TGMCP_UPLOAD_DIRS`, downloads go only
-   to the download directory (bounded by a quota), URLs are handed to Telegram.
-   The data directory is never readable through a tool.
+   only from the download directory of the account a call acts on and from
+   `TGMCP_UPLOAD_DIRS`, downloads go only to the download directory (bounded
+   by a quota), URLs are handed to Telegram. The rest of the data directory is
+   never readable through a tool, whatever `TGMCP_UPLOAD_DIRS` lists; this
+   holds for the file that is opened, not only for the path that was checked.
 8. Be a good Telegram citizen: honor `FLOOD_WAIT`, rate-limit requests, never
    retry a non-idempotent request blindly — and never tell the model to: when
    the outcome of a sending tool is unknown, the error says so.
@@ -178,7 +195,15 @@ requirements, not suggestions.
 
 ## Conventions
 
-- Go 1.25 (`GOTOOLCHAIN=local`). Logging with `log/slog`. Errors wrapped with
+- Go 1.26.12 or newer: `go.mod` names a patched release of the oldest Go line
+  that gets security fixes, so that no older, unpatched Go builds the code,
+  and CI tests the newest patch release of both supported lines. The
+  Makefile and CI set `GOTOOLCHAIN=local`: the installed Go is used, never a
+  downloaded one. Releases are built by `.github/workflows/release.yml` with
+  the exact toolchain named in `.github/release-go-version`, after
+  govulncheck found nothing reachable with it; CI repeats that check every
+  week.
+- Logging with `log/slog`. Errors wrapped with
   `%w`; messages lower-case, no trailing punctuation — except errors shown to
   the model or the user, which are full sentences that say what to do.
 - No new module dependencies beyond `go.mod`.
