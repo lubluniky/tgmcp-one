@@ -43,9 +43,9 @@ to `%LOCALAPPDATA%\Programs\tgmcp` on Windows.
 Windows is not tested yet: the code builds for Windows, and CI compiles it,
 but tgmcp has never been run on a real Windows machine. Reports are welcome.
 
-**Verify a download.** From v0.1.1 on, every file of a release, `SHA256SUMS`
-included, has a build provenance attestation: a signed statement that the
-release workflow of this repository built it from the tagged commit. Check a
+**Verify a download.** From v0.1.2 on, the files of a release, `SHA256SUMS`
+included, get a build provenance attestation: a signed statement that the
+release workflow of this repository built them from the tagged commit. Check a
 file with the GitHub CLI:
 
 ```sh
@@ -53,8 +53,11 @@ gh attestation verify tgmcp_linux_amd64.tar.gz --repo lubluniky/tgmcp-one
 ```
 
 It fails for a file that was changed or that this workflow did not build.
-`SHA256SUMS` alone only shows that a download is complete, since it comes from
-the same place as the archives. The files of v0.1.0 have no attestation.
+The attestation is made right after a release is published and needs the
+public Sigstore services: if they are down at that moment it follows when they
+are back, and until then the check finds no attestation. `SHA256SUMS` alone
+only shows that a download is complete, since it comes from the same place as
+the archives. The files of v0.1.0 have no attestation.
 
 ### Build from source
 

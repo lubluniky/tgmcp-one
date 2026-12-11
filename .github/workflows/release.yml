@@ -5,11 +5,19 @@ name: Release
 # on tgmcp.one download from the latest release.
 #
 # Nothing is published unless govulncheck found no known vulnerability that
-# the code can reach, the tests passed and the files were attested. The
-# attestation (build provenance, signed through Sigstore) says that this
-# workflow built a file from this repository at the tag. To check a download:
+# the code can reach and the tests passed.
+#
+# The published files are then attested, in a job of its own. The attestation
+# (build provenance, signed through Sigstore) says that this workflow built a
+# file from this repository at the tag. To check a download:
 #
 #   gh attestation verify tgmcp_linux_amd64.tar.gz --repo lubluniky/tgmcp-one
+#
+# The attestation does not hold the release back: it needs the public Sigstore
+# services, and an outage there (as on the day of v0.1.1, which was never
+# published for that reason) must not delay a security fix. When the attest
+# job fails, re-run the failed job of the run once the service is back: it
+# attests the files that this run published, not a new build.
 
 on:
   push:
@@ -29,8 +37,9 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write # create the release
-      id-token: write # get the signing certificate of the attestation
-      attestations: write # store the attestation
+    outputs:
+      # What the attest job checks the published files against.
+      sums: ${{ steps.sums.outputs.sha256 }}
     steps:
       # Actions are pinned to a commit, with the release it belongs to in a
       # comment; Dependabot keeps both up to date (.github/dependabot.yml).
@@ -57,10 +66,9 @@ jobs:
         run: go test -race -count=1 ./...
       - name: Build release archives
         run: scripts/build-release.sh "$GITHUB_REF_NAME"
-      - name: Attest the release files
-        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
-        with:
-          subject-path: dist/*
+      - name: Digest of SHA256SUMS
+        id: sums
+        run: echo "sha256=$(sha256sum dist/SHA256SUMS | cut -d' ' -f1)" >>"$GITHUB_OUTPUT"
       - name: Create GitHub release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -72,3 +80,31 @@ jobs:
           # releases/latest (used by the install scripts) skips.
           case "$GITHUB_REF_NAME" in *-*) flags+=(--prerelease) ;; esac
           gh release create "$GITHUB_REF_NAME" "${flags[@]}" dist/*
+
+  attest:
+    name: attest the release files
+    needs: release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write # get the signing certificate of the attestation
+      attestations: write # store the attestation
+    steps:
+      # The files are taken from the release, so that a re-run of this job
+      # alone attests what was published. They must be the files the job
+      # above built: SHA256SUMS has the digest that job reported, and every
+      # file has the digest SHA256SUMS lists.
+      - name: Download the release files
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          EXPECTED: ${{ needs.release.outputs.sums }}
+        run: |
+          gh release download "$GITHUB_REF_NAME" --dir dist
+          echo "$EXPECTED  dist/SHA256SUMS" | sha256sum --check --strict
+          (cd dist && sha256sum --check --strict SHA256SUMS)
+          ls -l dist
+      - name: Attest the release files
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: dist/*
