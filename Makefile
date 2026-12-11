@@ -4,7 +4,8 @@
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 LDFLAGS := -s -w -X github.com/lubluniky/tgmcp-one/internal/cli.Version=$(VERSION)
 
-# Build with the installed Go toolchain instead of downloading another one.
+# Build and test with the installed Go toolchain instead of downloading
+# another one: it must be Go 1.26 or newer (the "go" line of go.mod).
 export GOTOOLCHAIN ?= local
 
 .PHONY: build test vet release run dev clean
@@ -20,6 +21,10 @@ vet:
 
 # The release archives and SHA256SUMS for every platform, in dist/ (see
 # scripts/build-release.sh). Pass VERSION explicitly outside a git checkout.
+# The script does not use the installed Go, but the exact toolchain named in
+# .github/release-go-version, which the go command downloads if needed. This
+# target is for trying the build: a release is published by pushing its tag,
+# and only the release workflow can attest the files.
 release:
 	$(if $(filter dev,$(VERSION)),$(error set VERSION, e.g. make release VERSION=v0.1.0))
 	scripts/build-release.sh '$(VERSION)'

@@ -3,6 +3,13 @@ name: Release
 # Push a tag like v0.1.0 to build the archives with scripts/build-release.sh
 # and publish them, with SHA256SUMS, as a GitHub release. The install scripts
 # on tgmcp.one download from the latest release.
+#
+# Nothing is published unless govulncheck found no known vulnerability that
+# the code can reach, the tests passed and the files were attested. The
+# attestation (build provenance, signed through Sigstore) says that this
+# workflow built a file from this repository at the tag. To check a download:
+#
+#   gh attestation verify tgmcp_linux_amd64.tar.gz --repo lubluniky/tgmcp-one
 
 on:
   push:
@@ -11,33 +18,54 @@ on:
 permissions:
   contents: read
 
+env:
+  # Check, test and build with the Go that setup-go installs below and never
+  # download another one.
+  GOTOOLCHAIN: local
+
 jobs:
   release:
     name: build and publish
     runs-on: ubuntu-latest
     permissions:
-      contents: write
+      contents: write # create the release
+      id-token: write # get the signing certificate of the attestation
+      attestations: write # store the attestation
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      # Actions are pinned to a commit, with the release it belongs to in a
+      # comment; Dependabot keeps both up to date (.github/dependabot.yml).
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
-          go-version-file: go.mod
-      # The release is tested and built with this exact Go toolchain (security
-      # fixes of the 1.25 line); Go downloads it on first use, go.mod stays at
-      # "go 1.25.0". Set on the steps, so that nothing set in the job
-      # environment (setup-go may set GOTOOLCHAIN=local) overrides it. The
-      # build log's first line shows the toolchain that was used.
+          # No step uses git with credentials: the release is created through
+          # the API, with GH_TOKEN.
+          persist-credentials: false
+      # A release is checked, tested and built with one exact Go toolchain,
+      # named in .github/release-go-version: the newest patch release of a Go
+      # line that gets security fixes. When it has fallen behind and the code
+      # can reach a vulnerability of its standard library, the next step stops
+      # the release; the weekly run of ci.yml says so earlier. The first line
+      # of the build log shows the toolchain that was used.
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: .github/release-go-version
+          # Build from the sources and the modules of go.sum only, not from a
+          # build cache that another run has left.
+          cache: false
+      - name: Check for known vulnerabilities
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
       - name: Test
-        env:
-          GOTOOLCHAIN: go1.25.14
         run: go test -race -count=1 ./...
       - name: Build release archives
-        env:
-          GOTOOLCHAIN: go1.25.14
         run: scripts/build-release.sh "$GITHUB_REF_NAME"
+      - name: Attest the release files
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: dist/*
       - name: Create GitHub release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # gh then does not ask git which repository this is.
+          GH_REPO: ${{ github.repository }}
         run: |
           flags=(--title "tgmcp $GITHUB_REF_NAME" --generate-notes --verify-tag)
           # A tag with a suffix (v0.2.0-rc.1) is a pre-release, which

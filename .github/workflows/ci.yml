@@ -4,27 +4,44 @@ on:
   push:
     branches: [main]
   pull_request:
+  schedule:
+    # Every Monday, also when nothing was pushed: a new patch release of Go
+    # is then tested within a week, and a new advisory against a dependency or
+    # against the Go of the releases makes the govulncheck job fail.
+    - cron: '23 5 * * 1'
 
 permissions:
   contents: read
 
 env:
-  # Use the Go version of go.mod as installed, never download another one.
+  # Use the Go that setup-go installed and never download another one: the
+  # name of a job says which Go it ran.
   GOTOOLCHAIN: local
+
+# Actions are pinned to a commit, with the release it belongs to in a comment;
+# Dependabot keeps both up to date (.github/dependabot.yml).
 
 jobs:
   test:
-    name: build, vet, test (${{ matrix.os }})
+    name: build, vet, test (${{ matrix.os }}, Go ${{ matrix.go }})
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest]
+        # The two release lines of Go that get security fixes, each at its
+        # newest patch release (check-latest). The older one is the "go" line
+        # of go.mod. When Go 1.28 comes out, 1.26 is no longer supported:
+        # move both lines here, go.mod and .github/release-go-version.
+        go: ['1.26.x', '1.27.x']
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
-          go-version-file: go.mod
+          persist-credentials: false
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version: ${{ matrix.go }}
+          check-latest: true
       - name: Build
         run: go build ./...
       - name: Vet
@@ -36,9 +53,44 @@ jobs:
     name: build for Windows
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
-          go-version-file: go.mod
+          persist-credentials: false
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version: '1.27.x'
+          check-latest: true
       - name: Cross-compile
         run: GOOS=windows GOARCH=amd64 go build ./...
+
+  # govulncheck fails for a known vulnerability that the code can reach, in a
+  # dependency or in the standard library. Its own version is pinned; the list
+  # of vulnerabilities it reads is always the current one.
+  govulncheck:
+    name: govulncheck (${{ matrix.go }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - go: newest Go 1.27
+            go-version: '1.27.x'
+          # The Go that releases are built with. A fix in the standard
+          # library comes as a new release of Go, so the job above is clean
+          # again on the day of an advisory; this one fails until the file
+          # names that release, and it means that the published binaries are
+          # affected: publish a release after raising the version.
+          - go: Go of the releases
+            go-version-file: .github/release-go-version
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          # One of the two is empty.
+          go-version: ${{ matrix.go-version }}
+          go-version-file: ${{ matrix.go-version-file }}
+          check-latest: true
+      - name: govulncheck
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...

@@ -5,8 +5,18 @@
 #   VERSION=v0.1.0 scripts/build-release.sh
 #
 # Without a version it uses `git describe` when the tree is a git checkout,
-# and refuses to build otherwise. It uses the `go` on PATH and respects
-# GOTOOLCHAIN and the other Go variables of the environment.
+# and refuses to build otherwise.
+#
+# The archives are built with one exact Go toolchain, the one named in
+# .github/release-go-version, whatever Go is installed and whatever
+# GOTOOLCHAIN says: the `go` on PATH downloads that toolchain when it is
+# another version, and checks it against the Go checksum database. The
+# release workflow tests with the same toolchain and checks it for known
+# vulnerabilities first; to move to a newer Go, change that file. The other
+# Go variables of the environment are respected.
+#
+# Archives built by hand have no attestation: publish a release by pushing
+# its tag (.github/workflows/release.yml), not from here.
 #
 # Output (the names install.sh, install.ps1 and the release workflow rely on):
 #   dist/tgmcp_{linux,darwin,windows}_{amd64,arm64}.{tar.gz,zip}
@@ -37,6 +47,14 @@ case $version in
 esac
 
 command -v go >/dev/null 2>&1 || die "go is not on PATH"
+go_version=$(tr -d '[:space:]' <.github/release-go-version) || die "cannot read .github/release-go-version"
+[[ $go_version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] ||
+	die ".github/release-go-version must hold an exact Go version like 1.27.5, not '$go_version'"
+export GOTOOLCHAIN=go$go_version
+# A go command from before Go 1.21 does not know GOTOOLCHAIN and would build
+# with itself.
+go_running=$(go env GOVERSION) || die "the go on PATH cannot run $GOTOOLCHAIN"
+[ "$go_running" = "$GOTOOLCHAIN" ] || die "the go on PATH is $go_running and did not switch to $GOTOOLCHAIN"
 command -v zip >/dev/null 2>&1 || die "zip is not installed (needed for the Windows archives)"
 if command -v sha256sum >/dev/null 2>&1; then
 	sha256() { sha256sum "$@"; }
@@ -46,12 +64,13 @@ else
 	die "neither sha256sum nor shasum is installed"
 fi
 
-# Owner and group in the tar archives: root, whichever tar this is.
-if tar --version 2>/dev/null | grep -q 'GNU tar'; then
-	tar_owner=(--owner=0 --group=0 --numeric-owner)
-else
-	tar_owner=(--uid 0 --gid 0 --uname root --gname root)
-fi
+# Owner and group in the tar archives: root, whichever tar this is. The
+# version is not piped into grep -q: under pipefail a tar that is still
+# writing when grep has seen enough would count as "not GNU tar".
+case $(tar --version 2>/dev/null) in
+*'GNU tar'*) tar_owner=(--owner=0 --group=0 --numeric-owner) ;;
+*) tar_owner=(--uid 0 --gid 0 --uname root --gname root) ;;
+esac
 # macOS tar would add ._* files with extended attributes.
 export COPYFILE_DISABLE=1
 

@@ -1,0 +1,35 @@
+# Weekly pull requests for everything that is pinned, so that the pins do not
+# rot: the Go modules of go.mod, the actions of the workflows (pinned to a
+# commit, with the release in a comment) and the base images of the Dockerfile
+# (pinned by digest).
+#
+# A version is proposed when it is a week old (cooldown): a release that was
+# published by mistake or by an attacker is usually withdrawn sooner. The
+# cooldown does not delay Dependabot security updates, which are switched on
+# in the settings of the repository, not here.
+#
+# Three pins are not covered and are raised by hand: the Go of the releases
+# (.github/release-go-version), the Go lines that CI tests (ci.yml) and the
+# version of govulncheck (ci.yml and release.yml). The govulncheck jobs of
+# ci.yml fail when the first of them falls behind.
+
+version: 2
+updates:
+  - package-ecosystem: gomod
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
