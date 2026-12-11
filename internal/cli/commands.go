@@ -139,17 +139,22 @@ needed. Diagnostics go to stderr.`,
 			return bridge.Run(ctx, bridge.Options{
 				Endpoint: mcpEndpoint(rt),
 				Token:    rt.LocalToken,
-				In:       a.stdin,
-				Out:      a.stdout,
-				Logger:   daemon.NewLogger(a.stderr),
-				// A daemon that was restarted has a new token and maybe a
+				// That the daemon answered a moment ago says nothing about
+				// who listens on its port when a message is sent, maybe
+				// hours from now: the bridge has the endpoint prove that it
+				// knows this secret on the connection of every message.
+				AdminSecret: rt.AdminSecret,
+				In:          a.stdin,
+				Out:         a.stdout,
+				Logger:      daemon.NewLogger(a.stderr),
+				// A daemon that was restarted has new secrets and maybe a
 				// new port.
-				Refresh: func(ctx context.Context) (string, string, error) {
+				Refresh: func(ctx context.Context) (string, string, string, error) {
 					rt, err := a.ensureRunning(ctx, paths)
 					if err != nil {
-						return "", "", err
+						return "", "", "", err
 					}
-					return mcpEndpoint(rt), rt.LocalToken, nil
+					return mcpEndpoint(rt), rt.LocalToken, rt.AdminSecret, nil
 				},
 			})
 		},

@@ -389,14 +389,19 @@ func TestRunEndToEnd(t *testing.T) {
 	require.Equal(t, "mcp endpoint", string(body))
 
 	// The control API rejects a wrong secret.
+	req, err = http.NewRequest(http.MethodGet, rt.URL+"/internal/v1/status", nil)
+	require.NoError(t, err)
+	req.Header.Set("Authorization", "Bearer wrong")
+	resp, err = http.DefaultClient.Do(req)
+	require.NoError(t, err)
+	resp.Body.Close()
+	require.Equal(t, http.StatusUnauthorized, resp.StatusCode)
+	// The client does not get that far: a daemon that cannot prove to know
+	// the secret of the client is not its daemon, and is not sent the secret.
 	wrong := *rt
 	wrong.AdminSecret = "wrong"
 	_, err = wrong.Client().Status(context.Background())
-	var apiErr *APIError
-	require.ErrorAs(t, err, &apiErr)
-	require.Equal(t, http.StatusUnauthorized, apiErr.Status)
-	require.Equal(t, "unauthorized", apiErr.Code)
-	require.Equal(t, "wrong admin secret", apiErr.Error())
+	require.ErrorIs(t, err, errNotTheDaemon)
 
 	// A second daemon on the same data directory fails at once.
 	started := time.Now()

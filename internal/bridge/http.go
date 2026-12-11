@@ -9,9 +9,10 @@ import (
 	"fmt"
 	"io"
 	"mime"
-	"net"
 	"net/http"
 	"strings"
+
+	"github.com/lubluniky/tgmcp-one/internal/proven"
 )
 
 // HTTP headers of the Streamable HTTP transport.
@@ -28,11 +29,12 @@ const (
 // maxErrorBody bounds how much of a response that is not an answer is read.
 const maxErrorBody = 1 << 20
 
-// post sends a message to the daemon. If the daemon cannot be reached or does
-// not know the token, the target is refreshed and the message sent once more.
-// Those are the only two cases in which the daemon certainly did not process
-// the message; after any other failure a second attempt could repeat a
-// non-idempotent call, such as sending a Telegram message.
+// post sends a message to the daemon. If the daemon cannot be reached, if
+// what answers at its address does not prove to be the daemon, or if the
+// daemon does not know the token, the target is refreshed and the message
+// sent once more. Those are the only cases in which the daemon certainly did
+// not process the message; after any other failure a second attempt could
+// repeat a non-idempotent call, such as sending a Telegram message.
 func (r *relay) post(ctx context.Context, msg *message, body []byte) (*http.Response, error) {
 	tgt := r.target()
 	resp, err := r.send(ctx, tgt, msg, body)
@@ -57,8 +59,7 @@ func (r *relay) isStale(ctx context.Context, resp *http.Response, err error) boo
 		return false
 	}
 	if err != nil {
-		var opErr *net.OpError
-		return errors.As(err, &opErr) && opErr.Op == "dial"
+		return proven.NotSent(err)
 	}
 	return resp.StatusCode == http.StatusUnauthorized
 }
@@ -77,19 +78,31 @@ func (r *relay) renew(ctx context.Context, stale target) (target, error) {
 	if current := r.target(); current.gen != stale.gen {
 		return current, nil
 	}
-	endpoint, token, err := r.refresh(ctx)
+	endpoint, token, secret, err := r.refresh(ctx)
 	if err != nil {
 		return target{}, err
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.tgt = target{endpoint: endpoint, token: token, gen: stale.gen + 1}
+	r.tgt = target{endpoint: endpoint, token: token, secret: secret, gen: stale.gen + 1}
 	// A session belongs to the daemon process that created it.
 	r.sessionID = ""
 	r.log.Info("reconnected to the tgmcp daemon", "endpoint", endpoint)
 	return r.tgt, nil
 }
 
+// send posts a message on a connection of its own, after the peer of that
+// connection proved to be the daemon: the address of the target may belong to
+// another program by now, which must get neither the message nor the token,
+// and whose answer must not reach the client as the result of a tool.
+//
+// One connection per message also keeps the outcome of a failure clear. An
+// error for which proven.NotSent holds means, without ambiguity, that the
+// message was not delivered and may be sent again; after any other error that
+// is unknown.
+//
+// There is no timeout but the one of ctx: the daemon sends nothing, not even
+// headers, until a tool call finishes.
 func (r *relay) send(ctx context.Context, tgt target, msg *message, body []byte) (*http.Response, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, tgt.endpoint, bytes.NewReader(body))
 	if err != nil {
@@ -102,9 +115,15 @@ func (r *relay) send(ctx context.Context, tgt target, msg *message, body []byte)
 	}
 	r.setProtocolHeaders(req.Header, msg)
 
-	resp, err := r.client.Do(req)
-	if err != nil {
-		return nil, err
+	resp, err := proven.Do(req, tgt.secret)
+	switch {
+	case proven.NotSent(err):
+		// Worded for the MCP client: unlike after any other failure, nothing
+		// has happened and the call can be made again.
+		return nil, fmt.Errorf("the tgmcp daemon cannot be reached, so the request was not sent to it: %w. "+
+			"Check the daemon with `tgmcp status`; repeating the request is safe once it runs", err)
+	case err != nil:
+		return nil, fmt.Errorf("the connection to the tgmcp daemon broke before it answered: %w", err)
 	}
 	if id := resp.Header.Get(headerSessionID); id != "" {
 		r.mu.Lock()

@@ -11,6 +11,12 @@
 // happens between the bridge and the daemon. Each message is sent as its own
 // HTTP POST; a transport failure, a non-2xx status, a timeout or an invalid
 // body becomes a JSON-RPC error response carrying the ID of the request.
+//
+// The other property is that a message goes to the daemon and to nobody else.
+// The address of the daemon is only as good as the runtime file it comes
+// from, and the port may belong to another program a moment later, so every
+// POST goes over a connection whose peer has just proven to know the admin
+// secret of the daemon (package proven).
 package bridge
 
 import (
@@ -22,8 +28,6 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"net"
-	"net/http"
 	"sync"
 	"time"
 )
@@ -33,8 +37,6 @@ import (
 const DefaultRequestTimeout = 30 * time.Minute
 
 const (
-	// dialTimeout bounds connecting to the daemon, which is local.
-	dialTimeout = 5 * time.Second
 	// eofGrace is how long in-flight requests may finish after the client
 	// closed its input.
 	eofGrace = 10 * time.Second
@@ -52,6 +54,10 @@ type Options struct {
 	Endpoint string
 	// Token is the bearer token presented to the endpoint.
 	Token string
+	// AdminSecret is the admin secret of the daemon. It is never sent: the
+	// endpoint has to prove that it knows it before every message, which is
+	// what tells the daemon from another program on its address.
+	AdminSecret string
 	// In and Out are the stdio streams of the MCP client: newline-delimited
 	// JSON-RPC. Nothing else may be written to Out.
 	In  io.Reader
@@ -59,12 +65,12 @@ type Options struct {
 	// Logger logs to stderr or a file, never to Out.
 	Logger *slog.Logger
 
-	// Refresh, if set, returns the current endpoint and token of the daemon,
-	// starting it if needed. The bridge calls it when the daemon cannot be
-	// reached or rejects the token, which is what a restarted daemon looks
-	// like (new port, new per-process token), and then sends the message once
-	// more.
-	Refresh func(ctx context.Context) (endpoint, token string, err error)
+	// Refresh, if set, returns the current endpoint, token and admin secret of
+	// the daemon, starting it if needed. The bridge calls it when the daemon
+	// cannot be reached, does not prove itself or rejects the token, which is
+	// what a restarted daemon looks like (new port, new per-process secrets),
+	// and then sends the message once more.
+	Refresh func(ctx context.Context) (endpoint, token, adminSecret string, err error)
 	// RequestTimeout bounds the wait for the answer to one request. Zero
 	// means DefaultRequestTimeout, a negative value disables the limit.
 	RequestTimeout time.Duration
@@ -79,6 +85,9 @@ type Options struct {
 func Run(ctx context.Context, opts Options) error {
 	if opts.Endpoint == "" {
 		return errors.New("bridge: no endpoint")
+	}
+	if opts.AdminSecret == "" {
+		return errors.New("bridge: no admin secret to verify the endpoint with")
 	}
 	if opts.In == nil || opts.Out == nil {
 		return errors.New("bridge: no input or output stream")
@@ -100,15 +109,16 @@ var (
 type target struct {
 	endpoint string
 	token    string
-	gen      int
+	// secret is the admin secret the endpoint has to prove.
+	secret string
+	gen    int
 }
 
 // relay is the state of one bridge.
 type relay struct {
 	log            *slog.Logger
-	client         *http.Client
 	out            *lineWriter
-	refresh        func(ctx context.Context) (endpoint, token string, err error)
+	refresh        func(ctx context.Context) (endpoint, token, adminSecret string, err error)
 	requestTimeout time.Duration
 	eofGrace       time.Duration
 	cancelGrace    time.Duration
@@ -143,32 +153,13 @@ func newRelay(opts Options) *relay {
 		timeout = DefaultRequestTimeout
 	}
 	return &relay{
-		log: logger,
-		client: &http.Client{
-			// No overall timeout and no response header timeout: the daemon
-			// sends nothing, not even headers, until a tool call finishes.
-			Transport: &http.Transport{
-				// The daemon is local: never go through a proxy from the
-				// environment.
-				Proxy:       nil,
-				DialContext: (&net.Dialer{Timeout: dialTimeout}).DialContext,
-				// One connection per message. A failed dial then means,
-				// without ambiguity, that the message was not delivered and
-				// may be sent again; with pooled connections a daemon restart
-				// surfaces as a reset on a reused connection, where that is
-				// unknown.
-				DisableKeepAlives: true,
-			},
-			// The endpoint never redirects; following one would send the
-			// token elsewhere.
-			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-		},
+		log:            logger,
 		out:            &lineWriter{w: opts.Out, broken: make(chan struct{})},
 		refresh:        opts.Refresh,
 		requestTimeout: timeout,
 		eofGrace:       eofGrace,
 		cancelGrace:    cancelGrace,
-		tgt:            target{endpoint: opts.Endpoint, token: opts.Token},
+		tgt:            target{endpoint: opts.Endpoint, token: opts.Token, secret: opts.AdminSecret},
 		inflight:       map[string]*inflightRequest{},
 	}
 }

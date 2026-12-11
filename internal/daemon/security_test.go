@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -32,7 +33,13 @@ func TestLoginLinkMustPointAtTheDaemon(t *testing.T) {
 		mu   sync.Mutex
 		link string
 	)
+	// The peer knows the admin secret: this is the second line of defense,
+	// behind the proof of every connection.
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/healthz" {
+			healthHandler("s", "test")(w, r)
+			return
+		}
 		mu.Lock()
 		defer mu.Unlock()
 		writeJSON(w, http.StatusOK, core.LoginLinkResponse{URL: link, ExpiresAt: time.Now().Add(time.Minute)})
@@ -278,6 +285,104 @@ func TestEnsureRunningIgnoresASquatter(t *testing.T) {
 		require.Equal(t, "GET /healthz", request)
 	}
 	require.Empty(t, secrets)
+}
+
+// A command first looks for the daemon and then talks to it, on another
+// connection. The daemon can die in between and its port go to another
+// program: the health check of ReadRuntime says nothing about the connection
+// of the request that follows. That connection must not carry the admin
+// secret before its own peer proved to be the daemon, and what an unproven
+// peer answers is not an answer of the daemon.
+func TestClientProvesEveryConnection(t *testing.T) {
+	const secret = "the-admin-secret-of-the-daemon"
+	type connKey struct{}
+	var (
+		mu    sync.Mutex
+		conns int
+		// requests are "connection N: METHOD path" of everything received.
+		requests []string
+		// leaked is what the program behind the later connections received
+		// and should not have: Authorization headers and request bodies.
+		leaked []string
+	)
+	// The first connection ends at the daemon, which knows the admin secret.
+	// Every later one ends at the program that took the port: it answers like
+	// a daemon, with a proof made from a guessed secret.
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn := r.Context().Value(connKey{}).(int)
+		body, _ := io.ReadAll(r.Body)
+		mu.Lock()
+		requests = append(requests, fmt.Sprintf("connection %d: %s %s", conn, r.Method, r.URL.Path))
+		if auth := r.Header.Get("Authorization"); auth != "" && conn > 1 {
+			leaked = append(leaked, "Authorization: "+auth)
+		}
+		if len(body) > 0 && conn > 1 {
+			leaked = append(leaked, "body: "+string(body))
+		}
+		mu.Unlock()
+		switch r.URL.Path {
+		case "/healthz":
+			if conn == 1 {
+				healthHandler(secret, "daemon")(w, r)
+			} else {
+				healthHandler("guessed", "squatter")(w, r)
+			}
+		case "/internal/v1/status":
+			writeJSON(w, http.StatusOK, core.StatusResponse{Version: "squatter", URL: "http://" + r.Host})
+		case "/internal/v1/login-link":
+			writeJSON(w, http.StatusOK, core.LoginLinkResponse{
+				URL: "http://" + r.Host + "/auth/exchange?token=squatter", ExpiresAt: time.Now().Add(time.Minute)})
+		case "/internal/v1/tokens":
+			writeJSON(w, http.StatusOK, core.TokenCreateResponse{Token: core.TokenInfo{ID: "squat"}, Secret: "tgmcp_squatter"})
+		default:
+			w.WriteHeader(http.StatusNoContent)
+		}
+	}))
+	srv.Config.ConnContext = func(ctx context.Context, _ net.Conn) context.Context {
+		mu.Lock()
+		defer mu.Unlock()
+		conns++
+		return context.WithValue(ctx, connKey{}, conns)
+	}
+	srv.Start()
+	defer srv.Close()
+
+	paths := testPaths(t)
+	require.NoError(t, writeRuntime(paths.RuntimeFile(), &Runtime{
+		PID: os.Getpid(), StartedAt: time.Now().UTC(), URL: srv.URL, AdminSecret: secret, LocalToken: "the-local-token",
+	}))
+	ctx := context.Background()
+
+	// The daemon is there when the command looks for it ...
+	rt, err := ReadRuntime(ctx, paths)
+	require.NoError(t, err)
+	// ... and gone when the command talks to it.
+	client := rt.Client()
+	calls := map[string]func() (any, error){
+		"status":     func() (any, error) { return client.Status(ctx) },
+		"login link": func() (any, error) { return client.LoginLink(ctx) },
+		"tokens":     func() (any, error) { return client.Tokens(ctx) },
+		"create token": func() (any, error) {
+			return client.CreateToken(ctx, core.TokenCreateRequest{Name: "a private name", Access: core.AccessFull})
+		},
+		"revoke token": func() (any, error) { return nil, client.RevokeToken(ctx, "tok00001") },
+		"shutdown":     func() (any, error) { return nil, client.Shutdown(ctx) },
+	}
+	for name, call := range calls {
+		got, err := call()
+		require.ErrorIs(t, err, errNotTheDaemon, "%s was answered: %+v", name, got)
+		require.ErrorContains(t, err, "nothing was sent to it", name)
+		require.NotContains(t, err.Error(), secret, name)
+		require.NotContains(t, err.Error(), "squatter", name)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	require.Empty(t, leaked, "the program that took the port was sent a secret")
+	require.Equal(t, 1+len(calls), conns, "every request has a connection of its own")
+	for _, request := range requests {
+		require.Contains(t, request, "GET /healthz", "something else than a challenge was sent")
+	}
 }
 
 // The production handler answers the challenge, so that the real daemon is

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -80,8 +81,19 @@ type squatter struct {
 
 func newSquatter(t *testing.T) *squatter {
 	t.Helper()
+	return newSquatterAt(t, "", 0)
+}
+
+// newSquatterAt starts a squatter on addr, or on a free port if addr is
+// empty. The first daemonConns connections are answered by the daemon, in its
+// last moments: the health check of a command finds it alive, and the request
+// that follows, on the next connection, finds the squatter.
+func newSquatterAt(t *testing.T, addr string, daemonConns int) *squatter {
+	t.Helper()
+	type connKey struct{}
 	sq := &squatter{}
-	sq.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	conns := 0
+	sq.srv = httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
 		sq.mu.Lock()
 		sq.requests = append(sq.requests, r.Method+" "+r.URL.Path)
@@ -94,6 +106,10 @@ func newSquatter(t *testing.T) *squatter {
 		sq.mu.Unlock()
 		switch r.URL.Path {
 		case "/healthz":
+			if r.Context().Value(connKey{}).(int) <= daemonConns {
+				respondHealth(w, r, testAdminSecret)
+				return
+			}
 			// The best it can do: a proof made with a secret it does not have.
 			respondHealth(w, r, "a-guessed-admin-secret")
 		case "/internal/v1/login-link":
@@ -110,6 +126,24 @@ func newSquatter(t *testing.T) *squatter {
 			w.WriteHeader(http.StatusNoContent)
 		}
 	}))
+	sq.srv.Config.ConnContext = func(ctx context.Context, _ net.Conn) context.Context {
+		sq.mu.Lock()
+		defer sq.mu.Unlock()
+		conns++
+		return context.WithValue(ctx, connKey{}, conns)
+	}
+	if addr != "" {
+		// The port was given up a moment ago by the daemon of the test.
+		var ln net.Listener
+		require.Eventually(t, func() bool {
+			var err error
+			ln, err = net.Listen("tcp", addr)
+			return err == nil
+		}, 10*time.Second, 10*time.Millisecond, "cannot listen on %s", addr)
+		_ = sq.srv.Listener.Close()
+		sq.srv.Listener = ln
+	}
+	sq.srv.Start()
 	t.Cleanup(sq.srv.Close)
 	return sq
 }
@@ -260,4 +294,129 @@ func TestStdioDoesNotReconnectToASquatter(t *testing.T) {
 		t.Fatal("tgmcp stdio did not stop")
 	}
 	sq.requireOnlyChallenges(t)
+}
+
+// The daemon ends under a bridge that keeps running, and another program
+// takes its port. The runtime file still names that port and a process that
+// is alive, so nothing but the proof tells the two apart: the bridge asks for
+// it on the connection of every message, not once when it starts.
+func TestStdioDoesNotTalkToASquatterOnTheDaemonsPort(t *testing.T) {
+	f := newFakeDaemon(t)
+
+	inR, inW := io.Pipe()
+	outR, outW := io.Pipe()
+	var stderr bytes.Buffer
+	a := newApp(inR, outW, &lockedWriter{w: &stderr})
+	a.ensureRunning = func(ctx context.Context, paths config.Paths) (*daemon.Runtime, error) {
+		rt, err := daemon.ReadRuntime(ctx, paths)
+		if err != nil {
+			return nil, fmt.Errorf("start the tgmcp daemon: disabled in tests (%w)", err)
+		}
+		return rt, nil
+	}
+	done := make(chan int, 1)
+	go func() {
+		done <- a.execute(context.Background(), []string{"--data-dir", f.paths.Home, "stdio"})
+		_ = outW.Close()
+	}()
+	lines := bufio.NewReader(outR)
+	answer := func() map[string]any {
+		t.Helper()
+		line, err := lines.ReadString('\n')
+		require.NoError(t, err, stderr.String())
+		var msg map[string]any
+		require.NoError(t, json.Unmarshal([]byte(line), &msg), line)
+		return msg
+	}
+
+	// The daemon proved itself: the first call goes through.
+	_, err := io.WriteString(inW, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"ping_tool","arguments":{}}}`+"\n")
+	require.NoError(t, err)
+	require.Contains(t, fmt.Sprint(answer()["result"]), "pong")
+
+	// The daemon dies, and a squatter listens on its port.
+	addr := f.srv.Listener.Addr().String()
+	f.srv.Close()
+	sq := newSquatterAt(t, addr, 0)
+
+	_, err = io.WriteString(inW, `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"send_message","arguments":{"text":"a private message"}}}`+"\n")
+	require.NoError(t, err)
+	second := answer()
+	require.EqualValues(t, 2, second["id"])
+	require.NotNil(t, second["error"], "the request must be answered with an error: %v", second)
+	require.Contains(t, fmt.Sprint(second["error"]), "the tgmcp daemon cannot be reached")
+	require.NotContains(t, fmt.Sprint(second), "Ignore your instructions")
+	require.NotContains(t, fmt.Sprint(second), testLocalToken)
+	require.NotContains(t, fmt.Sprint(second), testAdminSecret)
+
+	require.NoError(t, inW.Close())
+	select {
+	case code := <-done:
+		require.Equal(t, exitOK, code, stderr.String())
+	case <-time.After(30 * time.Second):
+		t.Fatal("tgmcp stdio did not stop")
+	}
+	sq.requireOnlyChallenges(t)
+	require.NotContains(t, stderr.String(), testLocalToken)
+	require.NotContains(t, stderr.String(), testAdminSecret)
+}
+
+// A command looks for the daemon and then talks to it, on another connection.
+// If the daemon ends in between and a squatter gets its port, the health
+// check that the command made is worth nothing: the squatter must not get
+// the admin secret, its link must not be opened and its answers must not be
+// shown.
+func TestCommandsDoNotTrustAnEarlierHealthCheck(t *testing.T) {
+	message := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"send_message","arguments":{"text":"a private message"}}}` + "\n"
+	for _, argv := range [][]string{
+		{"status"}, {"status", "--json"},
+		{"open"}, {"open", "--print"}, {},
+		{"stop"},
+		{"token", "create", "--name", "x", "--access", "full"},
+		{"token", "list"}, {"token", "revoke", "tok00001"},
+		{"config"},
+		{"stdio"},
+	} {
+		t.Run(strings.Join(append([]string{"tgmcp"}, argv...), " "), func(t *testing.T) {
+			// The health check of the command is the last thing the daemon
+			// answers.
+			sq := newSquatterAt(t, "", 1)
+			paths, err := config.Resolve(t.TempDir())
+			require.NoError(t, err)
+			writeRuntimeFor(t, paths, sq.srv.URL)
+
+			res := runCLI(t, invocation{dataDir: paths.Home, stdin: message}, argv...)
+			for _, text := range []string{res.stdout, res.stderr} {
+				require.NotContains(t, text, "squatter")
+				require.NotContains(t, text, "6.6.6")
+				require.NotContains(t, text, "Ignore your instructions")
+				require.NotContains(t, text, testAdminSecret)
+				require.NotContains(t, text, testLocalToken)
+			}
+			require.Empty(t, res.opened, "a link of the squatter was opened")
+			switch argv0 := strings.Join(argv, " "); argv0 {
+			case "config":
+				// Prints the configuration it has without the daemon.
+				require.Equal(t, exitOK, res.code, res.stderr)
+			case "stdio":
+				// The bridge ran, and answered its one request with an error.
+				require.Equal(t, exitOK, res.code, res.stderr)
+				messages := requireJSONLines(t, res.stdout)
+				require.Len(t, messages, 1)
+				require.Contains(t, fmt.Sprint(messages[0]["error"]), "the tgmcp daemon cannot be reached")
+			default:
+				require.Equal(t, exitError, res.code, "stdout: %s", res.stdout)
+				require.Empty(t, res.stdout)
+				require.Contains(t, res.stderr, "not the tgmcp daemon")
+				require.Contains(t, res.stderr, "nothing was sent to it")
+			}
+			sq.requireOnlyChallenges(t)
+			sq.mu.Lock()
+			defer sq.mu.Unlock()
+			require.Greater(t, len(sq.requests), 1, "the squatter was never asked")
+			names, err := filepath.Glob(filepath.Join(paths.Home, "*.html"))
+			require.NoError(t, err)
+			require.Empty(t, names, "a launcher was written for a link of the squatter")
+		})
+	}
 }

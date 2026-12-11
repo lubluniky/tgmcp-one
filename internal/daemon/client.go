@@ -3,7 +3,6 @@ package daemon
 import (
 	"bytes"
 	"context"
-	"crypto/hmac"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,31 +13,32 @@ import (
 	"time"
 
 	"github.com/lubluniky/tgmcp-one/internal/core"
-	"github.com/lubluniky/tgmcp-one/internal/store"
+	"github.com/lubluniky/tgmcp-one/internal/proven"
 )
 
 // Client calls the control API of a running daemon, see
 // internal/core/control.go.
+//
+// The address of the daemon comes from a runtime file, which may be stale,
+// or turn stale between two requests: the daemon died and another local
+// program listens on its port. That program must not be handed the admin
+// secret, and nothing it answers may be taken for an answer of the daemon. So
+// every request goes over a connection of its own, on which the peer first
+// proved that it knows the admin secret (package proven): never through a
+// proxy, never following a redirect.
 type Client struct {
 	baseURL string
 	secret  string
-	http    *http.Client
 }
+
+// requestTimeout bounds one request of the control API, with its answer.
+const requestTimeout = 15 * time.Second
 
 // Client returns a client of the control API of the daemon.
 func (rt *Runtime) Client() *Client {
 	return &Client{
 		baseURL: strings.TrimRight(rt.URL, "/"),
 		secret:  rt.AdminSecret,
-		http: &http.Client{
-			Timeout: 15 * time.Second,
-			// The daemon is local: never go through a proxy from the
-			// environment, which would also receive the admin secret.
-			Transport: &http.Transport{Proxy: nil, DisableKeepAlives: true},
-			CheckRedirect: func(*http.Request, []*http.Request) error {
-				return http.ErrUseLastResponse
-			},
-		},
 	}
 }
 
@@ -61,39 +61,28 @@ func (e *APIError) Error() string {
 
 // errNotTheDaemon is the failure of a health check that was answered, but not
 // by the daemon of the runtime file.
-var errNotTheDaemon = errors.New("the program that answers is not the tgmcp daemon of this data directory")
-
-// healthNonceLength is the length of the challenge of a health check, within
-// the 16 to 128 characters of core.HealthResponse.
-const healthNonceLength = 32
+var errNotTheDaemon = proven.ErrNotTheDaemon
 
 // Health checks that the daemon answers and that it is the daemon: it must
 // prove that it knows the admin secret of the runtime file by answering a
-// fresh challenge, see core.HealthResponse.Proof. The runtime file may be
-// stale and its port taken by another program, which must not be handed the
-// secrets of the file or the MCP traffic of the bridge.
+// fresh challenge, see core.HealthResponse.Proof.
 //
-// The request itself carries no secret: the nonce is random and the proof
-// reveals nothing to a peer that does not know the secret already.
+// The check carries no secret: the nonce is random and the proof reveals
+// nothing to a peer that does not know the secret already. It tells whether
+// the daemon runs, and nothing about a later connection to the same address:
+// the requests of this client prove their own connections.
 func (c *Client) Health(ctx context.Context) (*core.HealthResponse, error) {
-	if c.secret == "" {
-		return nil, fmt.Errorf("%w: the runtime file holds no admin secret to verify it with", errNotTheDaemon)
-	}
-	nonce, err := store.NewSecret(healthNonceLength)
-	if err != nil {
+	health, err := proven.Health(ctx, c.baseURL, c.secret)
+	switch {
+	case errors.Is(err, errNotTheDaemon):
 		return nil, err
+	case err != nil:
+		return nil, fmt.Errorf("cannot reach the tgmcp daemon at %s: %w", c.baseURL, err)
 	}
-	var out core.HealthResponse
-	if err := c.request(ctx, http.MethodGet, "/healthz?nonce="+url.QueryEscape(nonce), nil, &out, false); err != nil {
-		return nil, err
-	}
-	if !out.OK {
+	if !health.OK {
 		return nil, &APIError{Status: http.StatusOK, Message: "the tgmcp daemon reports that it is not healthy"}
 	}
-	if !hmac.Equal([]byte(out.Proof), []byte(core.HealthProof(c.secret, nonce))) {
-		return nil, fmt.Errorf("%w (%s)", errNotTheDaemon, c.baseURL)
-	}
-	return &out, nil
+	return health, nil
 }
 
 // Status returns the state of the daemon and of its accounts.
@@ -175,15 +164,9 @@ func (c *Client) RevokeToken(ctx context.Context, id string) error {
 }
 
 // do sends a request of the control API, with the admin secret, and decodes
-// the response into out, if out is not nil.
+// the response into out, if out is not nil. The secret is written only after
+// the peer of the connection proved that it knows it already.
 func (c *Client) do(ctx context.Context, method, path string, in, out any) error {
-	return c.request(ctx, method, path, in, out, true)
-}
-
-// request sends a request and decodes the response into out, if out is not
-// nil. authenticate adds the admin secret: never for the health check, which
-// is what decides whether the peer is the tgmcp daemon at all.
-func (c *Client) request(ctx context.Context, method, path string, in, out any, authenticate bool) error {
 	var body io.Reader
 	if in != nil {
 		data, err := json.Marshal(in)
@@ -192,6 +175,8 @@ func (c *Client) request(ctx context.Context, method, path string, in, out any, 
 		}
 		body = bytes.NewReader(data)
 	}
+	ctx, cancel := context.WithTimeout(ctx, requestTimeout)
+	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, method, c.baseURL+path, body)
 	if err != nil {
 		return err
@@ -200,11 +185,14 @@ func (c *Client) request(ctx context.Context, method, path string, in, out any, 
 		req.Header.Set("Content-Type", "application/json")
 	}
 	req.Header.Set("Accept", "application/json")
-	if authenticate && c.secret != "" {
-		req.Header.Set("Authorization", "Bearer "+c.secret)
-	}
-	resp, err := c.http.Do(req)
-	if err != nil {
+	req.Header.Set("Authorization", "Bearer "+c.secret)
+	resp, err := proven.Do(req, c.secret)
+	switch {
+	case errors.Is(err, errNotTheDaemon):
+		// The CLI checks that the daemon runs before it uses this client, so
+		// the program that failed the proof took the address since then.
+		return fmt.Errorf("%w; nothing was sent to it. If tgmcp has just stopped, run the command again", err)
+	case err != nil:
 		return fmt.Errorf("cannot reach the tgmcp daemon at %s: %w", c.baseURL, err)
 	}
 	defer resp.Body.Close()
