@@ -45,7 +45,7 @@ jobs:
       # can reach a vulnerability of its standard library, the next step stops
       # the release; the weekly run of ci.yml says so earlier. The first line
       # of the build log shows the toolchain that was used.
-      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: .github/release-go-version
           # Build from the sources and the modules of go.sum only, not from a
