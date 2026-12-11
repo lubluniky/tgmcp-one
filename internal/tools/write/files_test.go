@@ -1,0 +1,412 @@
+package writetools
+
+import (
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	"github.com/gotd/td/tg"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/lubluniky/tgmcp-one/internal/config"
+	"github.com/lubluniky/tgmcp-one/internal/toolkit"
+	"github.com/lubluniky/tgmcp-one/internal/toolkit/toolkittest"
+)
+
+// writeFile creates a file with the given content and returns its path.
+func writeFile(t *testing.T, dir, name, content string) string {
+	t.Helper()
+	require.NoError(t, os.MkdirAll(dir, 0o700))
+	path := filepath.Join(dir, name)
+	require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
+	return path
+}
+
+// expectUpload scripts the upload of a small file and the message that
+// carries it; check inspects the media of the message.
+func expectUpload(e *env, content string, check func(req *tg.MessagesSendMediaRequest)) {
+	e.t.Helper()
+	expect(e, &tg.BoolTrue{}, func(req *tg.UploadSaveFilePartRequest) {
+		assert.Equal(e.t, []byte(content), req.Bytes)
+	})
+	expect(e, sent(900, &tg.PeerUser{UserID: userID}, ""), check)
+}
+
+func TestSendFileLocalPath(t *testing.T) {
+	t.Run("document by extension", func(t *testing.T) {
+		e := newEnv(t)
+		path := writeFile(t, t.TempDir(), "report.pdf", "pdf-bytes")
+		expectUpload(e, "pdf-bytes", func(req *tg.MessagesSendMediaRequest) {
+			assert.Equal(t, userPeer, req.Peer)
+			assert.Equal(t, "the report", req.Message)
+			assert.Equal(t, []tg.MessageEntityClass{&tg.MessageEntityBold{Offset: 4, Length: 6}}, req.Entities)
+			assert.NotZero(t, req.RandomID)
+			doc, ok := req.Media.(*tg.InputMediaUploadedDocument)
+			if !assert.True(t, ok, "media is %T", req.Media) {
+				return
+			}
+			assert.Equal(t, "application/pdf", doc.MimeType)
+			assert.True(t, doc.ForceFile)
+			assert.Equal(t, []tg.DocumentAttributeClass{&tg.DocumentAttributeFilename{FileName: "report.pdf"}}, doc.Attributes)
+			file, ok := doc.File.(*tg.InputFile)
+			if !assert.True(t, ok, "file is %T", doc.File) {
+				return
+			}
+			// Only the base name leaves the machine, never the path.
+			assert.Equal(t, "report.pdf", file.Name)
+		})
+		out := e.call("send_file", args{"chat": userRef, "path": path, "caption": "the **report**"})
+		assert.EqualValues(t, 900, number(t, out, "message", "id"))
+	})
+
+	t.Run("photo by extension", func(t *testing.T) {
+		e := newEnv(t)
+		path := writeFile(t, t.TempDir(), "pic.JPG", "jpeg-bytes")
+		expectUpload(e, "jpeg-bytes", func(req *tg.MessagesSendMediaRequest) {
+			_, ok := req.Media.(*tg.InputMediaUploadedPhoto)
+			assert.True(t, ok, "media is %T", req.Media)
+		})
+		e.call("send_file", args{"chat": userRef, "path": path})
+	})
+
+	t.Run("voice", func(t *testing.T) {
+		e := newEnv(t)
+		path := writeFile(t, t.TempDir(), "note.ogg", "ogg-bytes")
+		expectUpload(e, "ogg-bytes", func(req *tg.MessagesSendMediaRequest) {
+			doc, ok := req.Media.(*tg.InputMediaUploadedDocument)
+			if !assert.True(t, ok) {
+				return
+			}
+			assert.Equal(t, "audio/ogg", doc.MimeType)
+			assert.False(t, doc.ForceFile)
+			assert.Contains(t, doc.Attributes, tg.DocumentAttributeClass(&tg.DocumentAttributeAudio{Voice: true}))
+		})
+		e.call("send_file", args{"chat": userRef, "path": path, "type": "voice"})
+	})
+
+	t.Run("video with options", func(t *testing.T) {
+		e := newEnv(t)
+		path := writeFile(t, t.TempDir(), "clip.mp4", "mp4-bytes")
+		expect(e, &tg.BoolTrue{}, func(*tg.UploadSaveFilePartRequest) {})
+		expect(e, sent(1, &tg.PeerChannel{ChannelID: superID}, ""), func(req *tg.MessagesSendMediaRequest) {
+			assert.Equal(t, superPeer, req.Peer)
+			assert.True(t, req.Silent)
+			assert.Equal(t, &tg.InputReplyToMessage{ReplyToMsgID: 5}, req.ReplyTo)
+			doc, ok := req.Media.(*tg.InputMediaUploadedDocument)
+			if !assert.True(t, ok) {
+				return
+			}
+			assert.Equal(t, "video/mp4", doc.MimeType)
+			assert.Contains(t, doc.Attributes, tg.DocumentAttributeClass(&tg.DocumentAttributeVideo{SupportsStreaming: true}))
+		})
+		e.call("send_file", args{"chat": superRef, "path": path, "silent": true, "reply_to": 5})
+	})
+}
+
+func TestSendFileValidation(t *testing.T) {
+	dir := t.TempDir()
+	file := writeFile(t, dir, "a.txt", "x")
+	empty := writeFile(t, dir, "empty.txt", "")
+	cases := []struct {
+		name string
+		args args
+		want string
+	}{
+		{"neither path nor url", args{"chat": userRef}, "exactly one of path"},
+		{"both path and url", args{"chat": userRef, "path": file, "url": "https://example.com/a.png"}, "exactly one of path"},
+		{"relative path", args{"chat": userRef, "path": "a.txt"}, "absolute path"},
+		{"missing file", args{"chat": userRef, "path": filepath.Join(dir, "nope.txt")}, "file not found"},
+		{"directory", args{"chat": userRef, "path": dir}, "is a directory"},
+		{"empty file", args{"chat": userRef, "path": empty}, "is empty"},
+		{"unknown type", args{"chat": userRef, "path": file, "type": "sticker"}, "type must be"},
+		{"caption too long", args{"chat": userRef, "path": file, "caption": strings.Repeat("a", 1025), "format": "plain"}, "limit is 1024"},
+		{"url scheme", args{"chat": userRef, "url": "file:///etc/passwd"}, "http:// or https://"},
+		{"url without host", args{"chat": userRef, "url": "https:///x.png"}, "http:// or https://"},
+		{"url with credentials", args{"chat": userRef, "url": "https://user:pw@example.com/x.png"}, "user name or a password"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			// Nothing is scripted: no request may reach Telegram.
+			newEnv(t).callErr("send_file", tc.args, tc.want)
+		})
+	}
+
+	t.Run("photo over 10 MB", func(t *testing.T) {
+		big := filepath.Join(dir, "big.png")
+		f, err := os.Create(big)
+		require.NoError(t, err)
+		require.NoError(t, f.Truncate(maxPhotoSize+1))
+		require.NoError(t, f.Close())
+		newEnv(t).callErr("send_file", args{"chat": userRef, "path": big}, "type \"document\"")
+	})
+}
+
+// TestSendFileURLIsNeverFetched checks that a URL is handed to Telegram as
+// external media and that the daemon makes no HTTP request for it.
+func TestSendFileURLIsNeverFetched(t *testing.T) {
+	var hits atomic.Int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits.Add(1)
+		_, _ = w.Write([]byte("content"))
+	}))
+	defer srv.Close()
+
+	t.Run("photo", func(t *testing.T) {
+		e := newEnv(t)
+		link := srv.URL + "/cat.jpg"
+		expect(e, sent(1, &tg.PeerUser{UserID: userID}, ""), func(req *tg.MessagesSendMediaRequest) {
+			assert.Equal(t, &tg.InputMediaPhotoExternal{URL: link}, req.Media)
+			assert.Equal(t, "cat", req.Message)
+		})
+		e.call("send_file", args{"chat": userRef, "url": link, "caption": "cat"})
+	})
+
+	t.Run("document", func(t *testing.T) {
+		e := newEnv(t)
+		link := srv.URL + "/files/report.pdf?v=2"
+		expect(e, sent(1, &tg.PeerUser{UserID: userID}, ""), func(req *tg.MessagesSendMediaRequest) {
+			assert.Equal(t, &tg.InputMediaDocumentExternal{URL: link}, req.Media)
+		})
+		e.call("send_file", args{"chat": userRef, "url": link})
+	})
+
+	t.Run("forced type", func(t *testing.T) {
+		e := newEnv(t)
+		link := srv.URL + "/image"
+		expect(e, sent(1, &tg.PeerUser{UserID: userID}, ""), func(req *tg.MessagesSendMediaRequest) {
+			assert.Equal(t, &tg.InputMediaPhotoExternal{URL: link}, req.Media)
+		})
+		e.callAs(remotePrincipal, "send_file", args{"chat": userRef, "url": link, "type": "photo"})
+	})
+
+	assert.Zero(t, hits.Load(), "the daemon must not request the URL itself")
+}
+
+// TestSendFilePathRules checks which local files each kind of caller may
+// send, through the tool: a denied path must not cause any Telegram request.
+func TestSendFilePathRules(t *testing.T) {
+	local := toolkittest.LocalPrincipal()
+
+	// allowed runs send_file and expects the upload to happen.
+	allowed := func(t *testing.T, e *env, p toolkit.Principal, path string) {
+		t.Helper()
+		expect(e, &tg.BoolTrue{}, func(*tg.UploadSaveFilePartRequest) {})
+		expect(e, sent(1, &tg.PeerUser{UserID: userID}, ""), func(*tg.MessagesSendMediaRequest) {})
+		e.callAs(p, "send_file", args{"chat": userRef, "path": path})
+	}
+	// denied runs send_file and expects a refusal before any request.
+	denied := func(t *testing.T, e *env, p toolkit.Principal, path, want string) {
+		t.Helper()
+		e.CallAs(p, "send_file", map[string]any{"chat": userRef, "path": path}).RequireError(want)
+	}
+
+	t.Run("local caller may send any file outside the data directory", func(t *testing.T) {
+		e := newEnv(t)
+		allowed(t, e, local, writeFile(t, t.TempDir(), "any.txt", "x"))
+	})
+
+	t.Run("local caller may not send the data directory", func(t *testing.T) {
+		e := newEnv(t)
+		session := writeFile(t, filepath.Join(e.DataDir, "accounts", "main"), "session.json", "auth key")
+		denied(t, e, local, session, "data directory cannot be sent")
+		denied(t, e, local, writeFile(t, e.DataDir, "state.json", "{}"), "data directory cannot be sent")
+	})
+
+	t.Run("local caller may not reach the data directory through a symlink", func(t *testing.T) {
+		e := newEnv(t)
+		session := writeFile(t, filepath.Join(e.DataDir, "accounts", "main"), "session.json", "auth key")
+		link := filepath.Join(t.TempDir(), "innocent.txt")
+		require.NoError(t, os.Symlink(session, link))
+		denied(t, e, local, link, "data directory cannot be sent")
+
+		dirLink := filepath.Join(t.TempDir(), "dir")
+		require.NoError(t, os.Symlink(e.DataDir, dirLink))
+		denied(t, e, local, filepath.Join(dirLink, "accounts", "main", "session.json"), "data directory cannot be sent")
+	})
+
+	t.Run("another spelling of the data directory does not get around the rule", func(t *testing.T) {
+		e := newEnv(t)
+		session := writeFile(t, filepath.Join(e.DataDir, "accounts", "main"), "session.json", "auth key")
+		real, err := filepath.EvalSymlinks(session)
+		require.NoError(t, err)
+		dataDir, err := filepath.EvalSymlinks(e.DataDir)
+		require.NoError(t, err)
+		// The same file under names that no symlink resolution unifies: a
+		// case-insensitive file system (inside, at and above the data
+		// directory) and, on macOS, the second mount point of the data volume.
+		parent := filepath.Dir(dataDir)
+		tail := filepath.Join("accounts", "main", "session.json")
+		tested := 0
+		for _, alias := range []string{
+			filepath.Join(dataDir, "ACCOUNTS", "main", "session.json"),
+			filepath.Join(dataDir, "accounts", "main", "SESSION.JSON"),
+			filepath.Join(filepath.Dir(parent), strings.ToUpper(filepath.Base(parent)), filepath.Base(dataDir), tail),
+			filepath.Join("/System/Volumes/Data", real),
+		} {
+			info, err := os.Stat(alias)
+			if err != nil || alias == real {
+				continue // this spelling does not exist on this file system
+			}
+			require.True(t, info.Mode().IsRegular())
+			tested++
+			denied(t, e, local, alias, "data directory cannot be sent")
+			denied(t, e, remotePrincipal, alias, "files can only be sent")
+		}
+		t.Logf("%d alternative spellings of the session file exist on this file system", tested)
+		// With the data directory listed as an upload directory, a remote
+		// caller reaches the same check as a local one.
+		t.Setenv(config.EnvUploadDirs, e.DataDir)
+		upper := filepath.Join(e.DataDir, "ACCOUNTS", "main", "session.json")
+		if _, err := os.Stat(upper); err == nil {
+			denied(t, e, remotePrincipal, upper, "data directory cannot be sent")
+		}
+	})
+
+	t.Run("downloads inside the data directory are readable", func(t *testing.T) {
+		e := newEnv(t)
+		allowed(t, e, local, writeFile(t, filepath.Join(e.DataDir, "downloads", "main"), "photo.bin", "x"))
+	})
+
+	t.Run("a symlink in downloads does not open the data directory", func(t *testing.T) {
+		e := newEnv(t)
+		session := writeFile(t, filepath.Join(e.DataDir, "accounts", "main"), "session.json", "auth key")
+		downloads := filepath.Join(e.DataDir, "downloads", "main")
+		require.NoError(t, os.MkdirAll(downloads, 0o700))
+		link := filepath.Join(downloads, "photo.bin")
+		require.NoError(t, os.Symlink(session, link))
+		denied(t, e, local, link, "data directory cannot be sent")
+	})
+
+	t.Run("remote caller may send from the download directory of the account", func(t *testing.T) {
+		e := newEnv(t)
+		allowed(t, e, remotePrincipal, writeFile(t, e.Account.DownloadDir(), "doc.txt", "x"))
+	})
+
+	t.Run("remote caller is confined to the allowed directories", func(t *testing.T) {
+		e := newEnv(t)
+		outside := writeFile(t, t.TempDir(), "secret.txt", "x")
+		denied(t, e, remotePrincipal, outside, "files can only be sent from these directories")
+		// The answer is the same for a file that does not exist: no hint
+		// about what is on the disk.
+		denied(t, e, remotePrincipal, filepath.Join(filepath.Dir(outside), "missing.txt"), "files can only be sent from these directories")
+		denied(t, e, remotePrincipal, "/etc/hosts", "files can only be sent from these directories")
+	})
+
+	t.Run("remote caller cannot escape with dot-dot", func(t *testing.T) {
+		e := newEnv(t)
+		outside := writeFile(t, t.TempDir(), "secret.txt", "x")
+		rel, err := filepath.Rel(e.Account.DownloadDir(), outside)
+		require.NoError(t, err)
+		denied(t, e, remotePrincipal, e.Account.DownloadDir()+string(filepath.Separator)+rel, "files can only be sent from these directories")
+	})
+
+	t.Run("remote caller cannot escape through a symlink", func(t *testing.T) {
+		e := newEnv(t)
+		outside := writeFile(t, t.TempDir(), "secret.txt", "x")
+		link := filepath.Join(e.Account.DownloadDir(), "link.txt")
+		require.NoError(t, os.Symlink(outside, link))
+		denied(t, e, remotePrincipal, link, "files can only be sent from these directories")
+
+		dirLink := filepath.Join(e.Account.DownloadDir(), "dir")
+		require.NoError(t, os.Symlink(filepath.Dir(outside), dirLink))
+		denied(t, e, remotePrincipal, filepath.Join(dirLink, "secret.txt"), "files can only be sent from these directories")
+	})
+
+	t.Run("remote caller may use TGMCP_UPLOAD_DIRS", func(t *testing.T) {
+		e := newEnv(t)
+		shared, other := t.TempDir(), t.TempDir()
+		// Empty and relative entries are ignored.
+		t.Setenv(config.EnvUploadDirs, strings.Join([]string{"", "relative/dir", shared}, string(os.PathListSeparator)))
+		allowed(t, e, remotePrincipal, writeFile(t, shared, "ok.txt", "x"))
+		denied(t, e, remotePrincipal, writeFile(t, other, "no.txt", "x"), "files can only be sent from these directories")
+	})
+
+	t.Run("remote caller never reads the data directory, even if it is listed", func(t *testing.T) {
+		e := newEnv(t)
+		t.Setenv(config.EnvUploadDirs, e.DataDir)
+		session := writeFile(t, filepath.Join(e.DataDir, "accounts", "main"), "session.json", "auth key")
+		denied(t, e, remotePrincipal, session, "data directory cannot be sent")
+	})
+}
+
+func TestUploadPolicyWithin(t *testing.T) {
+	sep := string(filepath.Separator)
+	root := sep + "data"
+	assert.True(t, within(root, root))
+	assert.True(t, within(filepath.Join(root, "a", "b"), root))
+	assert.False(t, within(sep+"database", root), "a path prefix is not a parent directory")
+	assert.False(t, within(sep+"other", root))
+	assert.False(t, within(sep, root))
+}
+
+func TestOpenRegularRefusesSpecialFiles(t *testing.T) {
+	dir := t.TempDir()
+	_, _, err := openRegular(dir)
+	require.Error(t, err)
+	assert.True(t, toolkit.IsUserError(err))
+	assert.Contains(t, err.Error(), "directory")
+
+	f, size, err := openRegular(writeFile(t, dir, "ok.bin", "12345"))
+	require.NoError(t, err)
+	defer f.Close()
+	assert.EqualValues(t, 5, size)
+
+	// A sparse file: over the limit without using disk space.
+	huge := filepath.Join(dir, "huge.bin")
+	h, err := os.Create(huge)
+	require.NoError(t, err)
+	require.NoError(t, h.Truncate(maxUploadSize+1))
+	require.NoError(t, h.Close())
+	_, _, err = openRegular(huge)
+	require.Error(t, err)
+	assert.True(t, toolkit.IsUserError(err))
+	assert.Contains(t, err.Error(), "the limit is 2000 MB")
+}
+
+// Telegram takes at most 4000 parts of 512 KB from a non-Premium account
+// (upload_max_fileparts_default): a bigger file would be refused only after
+// the whole upload. And an upload needs more time than an ordinary tool call.
+func TestSendFileLimits(t *testing.T) {
+	assert.EqualValues(t, 4000*524288, maxUploadSize)
+
+	e := newEnv(t)
+	for _, spec := range e.Registry.Specs() {
+		if spec.Name == "send_file" {
+			assert.Equal(t, sendFileTimeout, spec.Timeout)
+			assert.Greater(t, spec.Timeout, toolkit.DefaultCallTimeout)
+			return
+		}
+	}
+	t.Fatal("send_file is not registered")
+}
+
+func TestKindByExtension(t *testing.T) {
+	for ext, want := range map[string]string{
+		".jpg": filePhoto, ".PNG": filePhoto, ".mp4": fileVideo, ".mp3": fileAudio,
+		".ogg": fileAudio, ".pdf": fileDocument, "": fileDocument, ".webp": fileDocument,
+	} {
+		assert.Equal(t, want, kindByExtension(ext), ext)
+	}
+}
+
+// A file saved by download_media is sent under its own name, without the
+// prefix that names the chat it came from.
+func TestSentFileNameDropsTheDownloadPrefix(t *testing.T) {
+	for name, want := range map[string]string{
+		"chatm1001636471201_msg2788_report.pdf": "report.pdf",
+		"chat5715546725_msg12_photo.jpg":        "photo.jpg",
+		"chatm100_msg1_":                        "chatm100_msg1_",
+		"report.pdf":                            "report.pdf",
+		"chat_notes.txt":                        "chat_notes.txt",
+		"mychat1_msg2_a.txt":                    "mychat1_msg2_a.txt",
+	} {
+		if got := sentFileName(name); got != want {
+			t.Errorf("sentFileName(%q) = %q, want %q", name, got, want)
+		}
+	}
+}

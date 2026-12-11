@@ -1,0 +1,15 @@
+// The landing page of https://tgmcp.one: static files only, served by
+// Cloudflare Workers static assets. Deploy from this directory:
+//
+//   npx wrangler deploy
+//
+// The custom domain needs tgmcp.one to be an active zone in the same
+// Cloudflare account.
+{
+  "name": "tgmcp-one",
+  "compatibility_date": "2026-12-01",
+  "assets": { "directory": "./" },
+  "workers_dev": false,
+  "preview_urls": false,
+  "routes": [{ "pattern": "tgmcp.one", "custom_domain": true }]
+}

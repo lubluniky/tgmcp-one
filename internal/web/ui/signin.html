@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<meta name="robots" content="noindex">
+<title>tgmcp</title>
+<link rel="icon" href="/assets/icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/assets/app.css">
+<script src="/assets/js/session.js"></script>
+<script src="/assets/js/theme.js"></script>
+<script type="module" src="/assets/js/signin.js"></script>
+</head>
+<body class="signin" data-password="{{.PasswordLogin}}" data-notice="{{.Notice}}">
+<main class="signin-card">
+  <div class="brand brand-signin">
+    <span class="brand-mark" aria-hidden="true">T</span>
+    <span class="brand-text">
+      <span class="brand-name">tgmcp</span>
+      <span class="brand-sub">telegram ⇄ mcp</span>
+    </span>
+  </div>
+  {{if eq .Notice "bad-link"}}
+  <div class="notice notice-error" role="alert">
+    <div class="notice-text" data-i18n="signin.badLink">This sign-in link is not valid any more: links work once and for five minutes. Run “tgmcp open” again.</div>
+  </div>
+  {{end}}
+  <p class="kicker">§ 00</p>
+  <h1 class="page-title" data-i18n="signin.title">Sign in to tgmcp</h1>
+  <p class="lede" data-i18n="signin.lede">This page manages Telegram accounts, so it opens only for the owner of the machine.</p>
+  <section class="signin-how">
+    <p class="signin-how-title" data-i18n="signin.how">In a terminal on the machine where tgmcp runs:</p>
+    <div class="snippet"><pre><code>tgmcp open</code></pre></div>
+    <p class="signin-how-text" data-i18n="signin.howText">The command opens this page in your browser, already signed in, through a link that works once.</p>
+  </section>
+  {{if .PasswordLogin}}
+  <form class="form signin-form" id="signin-form" method="post" action="/auth/login" novalidate>
+    <h2 class="signin-form-title" data-i18n="signin.passwordTitle">Or with the admin password</h2>
+    <input class="visually-hidden" type="text" name="username" autocomplete="username" value="tgmcp admin" readonly tabindex="-1" aria-hidden="true">
+    <div class="field">
+      <label class="field-label" for="password" data-i18n="signin.password">Admin password</label>
+      <input class="input input-big" id="password" name="password" type="password" autocomplete="current-password" required aria-describedby="signin-error">
+      <p class="field-error" id="signin-error" role="alert" hidden></p>
+    </div>
+    <div class="form-actions">
+      <button class="btn btn-primary" type="submit" id="signin-submit"><span data-i18n="signin.submit">Sign in</span></button>
+    </div>
+  </form>
+  {{end}}
+  <noscript><p class="field-error">This page needs JavaScript. / Этой странице нужен JavaScript.</p></noscript>
+  <footer class="signin-foot">
+    <div class="lang" role="group" aria-label="Language" id="lang-switch">
+      <button type="button" class="lang-btn" lang="en" data-lang="en" title="English">EN</button>
+      <button type="button" class="lang-btn" lang="ru" data-lang="ru" title="Русский">RU</button>
+    </div>
+    <span class="rail-version">v{{.Version}}</span>
+  </footer>
+</main>
+</body>
+</html>

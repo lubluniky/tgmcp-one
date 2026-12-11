@@ -1,0 +1,27 @@
+# Build output
+/bin/
+/dist/
+/tgmcp
+*.test
+*.out
+
+# Local data: sessions are full access to a Telegram account. Never commit.
+.tgmcp/
+*.session
+session.json
+state.json
+runtime.json
+*.db
+*.log
+audit.jsonl
+
+# Environment and editor files
+.env
+.env.*
+!.env.example
+.DS_Store
+.idea/
+.vscode/
+
+# Wrangler state of the landing page (site/)
+.wrangler/

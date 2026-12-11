@@ -1,0 +1,25 @@
+# Keep the build context small and free of local data.
+.git
+.github
+bin
+dist
+deploy
+docs
+scripts
+site
+*.md
+Dockerfile
+.dockerignore
+docker-compose.yml
+
+# Never send sessions or settings to the Docker daemon.
+.tgmcp
+.env
+.env.*
+*.session
+session.json
+state.json
+runtime.json
+*.db
+*.log
+audit.jsonl

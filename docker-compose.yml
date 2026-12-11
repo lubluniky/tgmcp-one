@@ -1,0 +1,42 @@
+# tgmcp in a container. Start it with `docker compose up -d`, then get a
+# one-time link to the admin UI with:
+#
+#   docker compose exec tgmcp tgmcp open --print
+#
+# and open it in a browser on this machine.
+
+services:
+  tgmcp:
+    build: .
+    image: tgmcp:local
+    restart: unless-stopped
+    ports:
+      # Published on the loopback interface of the host only. For access from
+      # other machines, put a reverse proxy with TLS in front (see the README)
+      # instead of changing this to 0.0.0.0.
+      #
+      # Keep the host port equal to the container port. tgmcp answers only to
+      # the addresses it knows; if you reach it at another one, set
+      # TGMCP_PUBLIC_URL to it, e.g. http://127.0.0.1:9000.
+      - "127.0.0.1:8484:8484"
+    environment:
+      TGMCP_LOG_LEVEL: info
+      # The external URL when tgmcp is published behind a reverse proxy:
+      # TGMCP_PUBLIC_URL: https://tg.example.com
+      # Telegram API credentials can be set here instead of in the admin UI:
+      # TGMCP_API_ID: "123456"
+      # TGMCP_API_HASH: "0123456789abcdef0123456789abcdef"
+    volumes:
+      # Sessions, settings and tokens. Whoever can read this volume has full
+      # access to the Telegram accounts.
+      - tgmcp-data:/data
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+
+volumes:
+  tgmcp-data:

@@ -1,0 +1,939 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>tgmcp: a Telegram MCP server for your personal accounts</title>
+<meta name="description" content="tgmcp is a self-hosted MCP server for your personal Telegram accounts. Claude Code, Claude Desktop, Cursor or any MCP client can read your chats and, if you allow it, act in them: as you, not as a bot.">
+<meta name="color-scheme" content="dark light">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://tgmcp.one/">
+<meta property="og:title" content="tgmcp: your Telegram as an MCP server">
+<meta property="og:description" content="A self-hosted MCP server for your personal Telegram accounts. As you, not as a bot. Up to three accounts.">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="preload" href="fonts/Geist-Variable.woff2" as="font" type="font/woff2" crossorigin>
+<!--
+  One inline style block and one inline script: the Content-Security-Policy in
+  _headers allows exactly these two by hash. After editing either block,
+  recompute the hashes with the command at the top of _headers.
+-->
+<style>
+@font-face{font-family:"Geist";src:url(fonts/Geist-Variable.woff2) format("woff2");font-weight:100 900;font-style:normal;font-display:swap}
+@font-face{font-family:"Geist Mono";src:url(fonts/GeistMono-Variable.woff2) format("woff2");font-weight:100 900;font-style:normal;font-display:swap}
+
+:root{
+  color-scheme:light;
+  --bg:#ffffff;
+  --bg-raised:#fafafa;
+  --bg-code:#ffffff;
+  --fg:#171717;
+  --fg-fade:#5c5c5c;
+  --fg-2:#666666;
+  --fg-3:#8f8f8f;
+  --line:rgba(0,0,0,.08);
+  --line-strong:rgba(0,0,0,.15);
+  --accent:#0a84c6;
+  --accent-bright:#2aabee;
+  --glow:rgba(42,171,238,.22);
+  --grid:rgba(0,0,0,.055);
+  --btn-bg:#171717;
+  --btn-fg:#ffffff;
+  --warn:#b25e09;
+  --warn-bg:rgba(245,166,35,.10);
+  --shadow:0 1px 2px rgba(0,0,0,.04),0 8px 32px -12px rgba(0,0,0,.14);
+  --sans:"Geist",ui-sans-serif,system-ui,-apple-system,"Segoe UI",Helvetica,Arial,sans-serif;
+  --mono:"Geist Mono",ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+  --frame:1080px;
+}
+@media (prefers-color-scheme:dark){
+  :root{
+    color-scheme:dark;
+    --bg:#000000;
+    --bg-raised:#0a0a0a;
+    --bg-code:#0a0a0a;
+    --fg:#ededed;
+    --fg-fade:#8f8f8f;
+    --fg-2:#a1a1a1;
+    --fg-3:#6e6e6e;
+    --line:rgba(255,255,255,.10);
+    --line-strong:rgba(255,255,255,.20);
+    --accent:#52bdf5;
+    --glow:rgba(42,171,238,.26);
+    --grid:rgba(255,255,255,.07);
+    --btn-bg:#ededed;
+    --btn-fg:#0a0a0a;
+    --warn:#f5a623;
+    --warn-bg:rgba(245,166,35,.08);
+    --shadow:0 0 0 1px rgba(255,255,255,.02),0 24px 64px -24px rgba(42,171,238,.25);
+  }
+}
+
+*,*::before,*::after{box-sizing:border-box}
+[hidden]{display:none!important}
+html{-webkit-text-size-adjust:100%;text-size-adjust:100%;scroll-behavior:smooth}
+body{
+  margin:0;background:var(--bg);color:var(--fg);
+  font:400 16px/1.55 var(--sans);
+  -webkit-font-smoothing:antialiased;-moz-osx-font-smoothing:grayscale;
+  text-rendering:optimizeLegibility;
+}
+a{color:inherit;text-decoration:none}
+a:focus-visible,button:focus-visible{outline:2px solid var(--accent-bright);outline-offset:2px;border-radius:6px}
+code,pre,kbd{font-family:var(--mono)}
+h1,h2,h3,p{margin:0}
+svg{display:block}
+.icon{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.5;stroke-linecap:round;stroke-linejoin:round}
+.offscreen{position:absolute;left:-9999px;top:0;opacity:0}
+
+/* ---------- top bar ---------- */
+.top{
+  position:sticky;top:0;z-index:10;
+  border-bottom:1px solid var(--line);
+  background:color-mix(in srgb,var(--bg) 78%,transparent);
+  -webkit-backdrop-filter:saturate(180%) blur(14px);backdrop-filter:saturate(180%) blur(14px);
+}
+.top-in{max-width:var(--frame);margin:0 auto;height:64px;padding:0 24px;display:flex;align-items:center;justify-content:space-between;gap:16px}
+.brand{display:flex;align-items:center;gap:10px;font-weight:600;font-size:16px;letter-spacing:-.02em}
+.mark{width:24px;height:24px;border-radius:6px;background:var(--fg);color:var(--bg);display:grid;place-items:center;font:600 14px/1 var(--sans)}
+.nav{display:flex;align-items:center;gap:4px;font-size:14px;color:var(--fg-2)}
+.nav a{padding:6px 10px;border-radius:6px;transition:color .15s,background .15s}
+.nav a:hover{color:var(--fg)}
+.nav .gh{display:flex;align-items:center;gap:8px;margin-left:8px;padding:6px 12px;color:var(--fg);border:1px solid var(--line-strong);border-radius:999px}
+.nav .gh:hover{background:var(--bg-raised)}
+.nav .gh svg{width:16px;height:16px;fill:currentColor}
+.lang{display:flex;align-items:center;gap:1px;margin-left:8px;padding:2px;border:1px solid var(--line-strong);border-radius:999px}
+.lang button{appearance:none;border:0;background:none;cursor:pointer;padding:5px 8px;border-radius:999px;font:500 11px/1 var(--mono);letter-spacing:.04em;color:var(--fg-3);transition:color .15s,background .15s}
+.lang button:hover{color:var(--fg)}
+.lang button[aria-pressed="true"]{background:var(--fg);color:var(--bg)}
+
+/* ---------- frame with guide lines ---------- */
+.frame{max-width:var(--frame);margin:0 auto;border-left:1px solid var(--line);border-right:1px solid var(--line)}
+.sec{position:relative;border-top:1px solid var(--line);padding:72px 48px}
+.sec::before,.sec::after{
+  content:"";position:absolute;top:-6px;width:11px;height:11px;pointer-events:none;
+  background:
+    linear-gradient(var(--fg-3),var(--fg-3)) center/1px 100% no-repeat,
+    linear-gradient(var(--fg-3),var(--fg-3)) center/100% 1px no-repeat;
+}
+.sec::before{left:-6px}
+.sec::after{right:-6px}
+.eyebrow{display:flex;align-items:center;gap:8px;font:500 13px/1 var(--mono);color:var(--fg-2);letter-spacing:.01em;margin-bottom:20px}
+.eyebrow::before{content:"";width:6px;height:6px;border-radius:50%;background:var(--accent-bright);box-shadow:0 0 0 3px var(--glow)}
+h2{font-size:clamp(26px,3.4vw,36px);line-height:1.12;font-weight:600;letter-spacing:-.035em}
+.sub{margin-top:14px;color:var(--fg-2);font-size:16px;max-width:52ch}
+
+/* ---------- hero ---------- */
+.hero{position:relative;overflow:hidden;padding:96px 24px 80px;text-align:center;border-top:0}
+.hero::before,.hero::after{content:"";position:absolute;pointer-events:none;top:auto;left:auto;right:auto;width:auto;height:auto;background:none}
+.hero::before{display:none}
+.hero::after{content:"";position:absolute;pointer-events:none;top:auto;left:auto;right:auto;width:auto;height:auto;background:none}
+.hero::before{
+  inset:0;
+  background-image:linear-gradient(var(--grid) 1px,transparent 1px),linear-gradient(90deg,var(--grid) 1px,transparent 1px);
+  background-size:60px 60px;background-position:center top;
+  -webkit-mask-image:radial-gradient(ellipse 70% 62% at 50% 0%,#000 30%,transparent 100%);
+  mask-image:radial-gradient(ellipse 70% 62% at 50% 0%,#000 30%,transparent 100%);
+}
+.hero::after{
+  left:50%;top:-240px;width:760px;height:520px;transform:translateX(-50%);
+  background:radial-gradient(closest-side,var(--glow),transparent);
+  filter:blur(8px);
+}
+.hero>*{position:relative;z-index:1}
+.hero>.sky{
+  position:absolute;inset:0;z-index:0;width:100%;height:100%;pointer-events:none;opacity:0;animation:none;transition:opacity 1.8s ease-out;
+  -webkit-mask-image:radial-gradient(ellipse 46% 48% at 50% 48%,rgba(0,0,0,.2) 42%,#000 100%),linear-gradient(90deg,transparent,#000 9%,#000 91%,transparent),linear-gradient(#000 82%,transparent);
+  -webkit-mask-composite:source-in;
+  mask-image:radial-gradient(ellipse 46% 48% at 50% 48%,rgba(0,0,0,.2) 42%,#000 100%),linear-gradient(90deg,transparent,#000 9%,#000 91%,transparent),linear-gradient(#000 82%,transparent);
+  mask-composite:intersect;
+}
+.gl .hero>.sky{opacity:1}
+@media (prefers-color-scheme:dark){.hero>.sky{filter:drop-shadow(0 0 10px rgba(42,171,238,.4))}}
+.pill{
+  display:inline-flex;align-items:center;gap:8px;padding:5px 12px 5px 10px;
+  border:1px solid var(--line-strong);border-radius:999px;background:var(--bg);
+  font-size:13px;color:var(--fg-2);transition:color .15s,border-color .15s;
+}
+.pill:hover{color:var(--fg)}
+.pill i{width:6px;height:6px;border-radius:50%;background:var(--accent-bright)}
+.pill b{font-weight:500;color:var(--fg)}
+h1{
+  margin:28px auto 0;
+  font-size:clamp(38px,8.2vw,84px);line-height:1;font-weight:600;letter-spacing:-.055em;
+  background:linear-gradient(180deg,var(--fg) 35%,var(--fg-fade));
+  -webkit-background-clip:text;background-clip:text;color:transparent;
+  padding-bottom:.08em;
+}
+.lede{margin:24px auto 0;max-width:56ch;font-size:clamp(16px,1.9vw,19px);line-height:1.55;color:var(--fg-2)}
+.lede strong{font-weight:500;color:var(--fg)}
+
+/* ---------- install card ---------- */
+.install{
+  position:relative;margin:44px auto 0;max-width:660px;text-align:left;
+  border:1px solid var(--line-strong);border-radius:12px;background:var(--bg-code);box-shadow:var(--shadow);
+}
+.install::before{
+  content:"";position:absolute;top:-1px;left:14%;right:14%;height:1px;
+  background:linear-gradient(90deg,transparent,var(--accent-bright),transparent);opacity:.9;
+}
+.tabs{display:flex;align-items:center;gap:2px;padding:0 8px;border-bottom:1px solid var(--line)}
+.tab{
+  position:relative;appearance:none;border:0;background:none;cursor:pointer;
+  padding:13px 12px 12px;font:500 13px/1 var(--sans);color:var(--fg-3);transition:color .15s;
+}
+.tab:hover{color:var(--fg-2)}
+.tab[aria-selected="true"]{color:var(--fg)}
+.tab[aria-selected="true"]::after{content:"";position:absolute;left:12px;right:12px;bottom:-1px;height:1px;background:var(--fg)}
+.tabs .hint{margin-left:auto;padding-right:8px;font:400 12px/1 var(--mono);color:var(--fg-3)}
+.panel-os{display:block;padding:14px 18px 0;font:500 13px/1 var(--sans);color:var(--fg-2)}
+.js .panel-os{display:none}
+.panel + .panel{border-top:1px solid var(--line)}
+.js .panel + .panel{border-top:0}
+.cmd{display:flex;align-items:center;gap:12px;padding:16px 12px 16px 18px}
+.cmd pre{
+  margin:0;flex:1;min-width:0;font-size:14px;line-height:1.6;color:var(--fg);
+  white-space:pre-wrap;overflow-wrap:anywhere;
+}
+.cmd .ps{color:var(--fg-3);user-select:none;-webkit-user-select:none}
+.cmd .u{color:var(--accent)}
+.copy{
+  flex:none;appearance:none;cursor:pointer;width:36px;height:36px;display:grid;place-items:center;
+  border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--fg-2);
+  transition:color .15s,border-color .15s,background .15s;
+}
+.copy:hover{color:var(--fg);border-color:var(--line-strong)}
+.copy .icon{width:16px;height:16px;grid-area:1/1;transition:opacity .15s,transform .15s}
+.copy .i-ok{opacity:0;transform:scale(.6);color:var(--accent-bright)}
+.copy.done .i-copy{opacity:0;transform:scale(.6)}
+.copy.done .i-ok{opacity:1;transform:none}
+.note{padding:11px 18px 12px;border-top:1px solid var(--line);font-size:13px;line-height:1.5;color:var(--fg-3)}
+.note code{font-size:12px;color:var(--fg-2)}
+.note .exp{
+  display:inline-block;margin-right:6px;padding:1px 7px;border-radius:999px;
+  font:500 11px/1.6 var(--sans);color:var(--warn);background:var(--warn-bg);border:1px solid color-mix(in srgb,var(--warn) 30%,transparent);
+}
+.after{margin:20px auto 0;font-size:14px;color:var(--fg-2)}
+.after code{font-size:13px;color:var(--fg);padding:2px 6px;border:1px solid var(--line);border-radius:5px;background:var(--bg-raised)}
+.clients{margin:36px auto 0;display:flex;flex-wrap:wrap;justify-content:center;align-items:center;gap:8px;font-size:13px;color:var(--fg-3)}
+.clients em{font-style:normal}
+.clients span{padding:4px 11px;border:1px solid var(--line);border-radius:999px;color:var(--fg-2);background:var(--bg)}
+
+/* ---------- agent ---------- */
+.agent{display:grid;grid-template-columns:minmax(0,5fr) minmax(0,6fr);gap:48px;align-items:center}
+.prompt{border:1px solid var(--line-strong);border-radius:14px;background:var(--bg-raised);box-shadow:var(--shadow)}
+.prompt pre{margin:0;padding:20px 20px 18px;font-size:14px;line-height:1.6;white-space:pre-wrap;overflow-wrap:anywhere;color:var(--fg)}
+.prompt pre .u{color:var(--accent)}
+.prompt-bar{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 10px 10px 20px;border-top:1px solid var(--line);font-size:13px;color:var(--fg-3)}
+.btn{
+  appearance:none;cursor:pointer;display:inline-flex;align-items:center;gap:8px;height:32px;padding:0 12px 0 10px;
+  border:0;border-radius:8px;background:var(--btn-bg);color:var(--btn-fg);font:500 13px/1 var(--sans);
+  transition:opacity .15s;
+}
+.btn:hover{opacity:.86}
+.btn .icon{width:15px;height:15px}
+.btn .i-ok{display:none}
+.btn.done .i-copy{display:none}
+.btn.done .i-ok{display:block}
+.more{display:inline-flex;align-items:center;gap:6px;margin-top:22px;font-size:14px;font-weight:500;color:var(--fg)}
+.more b{font-weight:500}
+.more span{transition:transform .15s}
+.more:hover span{transform:translateX(3px)}
+.steps{list-style:none;margin:56px -48px -72px;padding:0;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));border-top:1px solid var(--line)}
+.steps li{padding:28px 32px 32px 48px;border-left:1px solid var(--line)}
+.steps li:first-child{border-left:0}
+.steps .n{font:500 12px/1 var(--mono);color:var(--fg-3)}
+.steps b{display:block;margin-top:14px;font-size:15px;font-weight:500;letter-spacing:-.01em}
+.steps p{margin-top:6px;font-size:14px;line-height:1.5;color:var(--fg-2)}
+
+/* ---------- features ---------- */
+.feat-head{padding-bottom:48px}
+.grid{list-style:none;margin:0 -48px -72px;padding:0;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));border-top:1px solid var(--line)}
+.grid li{padding:32px 32px 36px 48px;border-left:1px solid var(--line);border-top:1px solid var(--line);transition:background .2s}
+.grid li:nth-child(-n+3){border-top:0}
+.grid li:nth-child(3n+1){border-left:0}
+.grid li:hover{background:var(--bg-raised)}
+.grid .icon{color:var(--fg-2);transition:color .2s}
+.grid li:hover .icon{color:var(--accent-bright)}
+.grid b{display:block;margin-top:18px;font-size:15px;font-weight:500;letter-spacing:-.01em}
+.grid p{margin-top:6px;font-size:14px;line-height:1.5;color:var(--fg-2)}
+.grid code{font-size:12.5px;color:var(--fg)}
+
+/* ---------- security ---------- */
+.sec.warn{display:grid;grid-template-columns:auto minmax(0,1fr);gap:20px;align-items:start;padding-top:56px;padding-bottom:56px}
+.warn .badge{width:40px;height:40px;border-radius:10px;display:grid;place-items:center;color:var(--warn);background:var(--warn-bg);border:1px solid color-mix(in srgb,var(--warn) 28%,transparent)}
+.warn h2{font-size:clamp(20px,2.4vw,24px);letter-spacing:-.025em;line-height:1.25}
+.warn p{margin-top:10px;max-width:72ch;font-size:15px;color:var(--fg-2)}
+.warn .more{margin-top:16px}
+
+/* ---------- footer ---------- */
+footer.sec{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:16px 32px;padding-top:28px;padding-bottom:28px;font-size:13px;color:var(--fg-3)}
+footer .who{display:flex;align-items:center;gap:10px}
+footer .mark{width:18px;height:18px;border-radius:5px;font-size:11px}
+footer nav{display:flex;flex-wrap:wrap;gap:4px 20px}
+footer a{color:var(--fg-2);transition:color .15s}
+footer a:hover{color:var(--fg)}
+.end{height:48px;border-top:1px solid var(--line)}
+
+/* ---------- entrance ---------- */
+@keyframes rise{from{opacity:0;transform:translateY(10px)}to{opacity:1;transform:none}}
+.hero>*{animation:rise .7s cubic-bezier(.2,.7,.2,1) both}
+.hero>:nth-child(2){animation-delay:.06s}
+.hero>:nth-child(3){animation-delay:.12s}
+.hero>:nth-child(4){animation-delay:.2s}
+.hero>:nth-child(5){animation-delay:.26s}
+.hero>:nth-child(6){animation-delay:.32s}
+@media (prefers-reduced-motion:reduce){
+  .hero>*{animation:none}
+  html{scroll-behavior:auto}
+  *{transition:none!important}
+}
+
+/* ---------- smaller screens ---------- */
+@media (max-width:1128px){
+  .frame{border-left:0;border-right:0}
+  .sec::before,.sec::after{display:none}
+}
+@media (max-width:860px){
+  .sec{padding:56px 24px}
+  .hero{padding:72px 20px 64px}
+  .hero>.sky{-webkit-mask-image:linear-gradient(#000 80%,transparent);mask-image:linear-gradient(#000 80%,transparent);filter:none}
+  .gl .hero>.sky{opacity:.45}
+  .agent{grid-template-columns:minmax(0,1fr);gap:32px}
+  .steps,.grid{margin:48px -24px -56px}
+  .steps{grid-template-columns:minmax(0,1fr)}
+  .steps li{padding:24px;border-left:0;border-top:1px solid var(--line)}
+  .steps li:first-child{border-top:0}
+  .grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .grid li{padding:28px 24px 30px}
+  .grid li:nth-child(-n+3){border-top:1px solid var(--line)}
+  .grid li:nth-child(-n+2){border-top:0}
+  .grid li:nth-child(3n+1){border-left:1px solid var(--line)}
+  .grid li:nth-child(2n+1){border-left:0}
+  .feat-head{padding-bottom:0}
+}
+@media (max-width:560px){
+  .top-in{padding:0 16px;height:56px}
+  .nav a.opt{display:none}
+  .nav .gh{margin-left:6px;padding:6px 10px}
+  .lang{margin-left:0}
+  .hero{padding:56px 16px 56px}
+  .sec{padding:48px 16px}
+  .steps,.grid{margin:40px -16px -48px}
+  .steps li{padding:22px 16px}
+  .grid{grid-template-columns:minmax(0,1fr)}
+  .grid li{padding:24px 16px 26px}
+  .grid li:nth-child(n){border-left:0;border-top:1px solid var(--line)}
+  .grid li:first-child{border-top:0}
+  .cmd{padding:14px 10px 14px 14px}
+  .cmd pre,.prompt pre{font-size:13px}
+  .note,.panel-os{padding-left:14px;padding-right:14px}
+  .tabs .hint{display:none}
+  .sec.warn{grid-template-columns:minmax(0,1fr)}
+  footer.sec{padding-top:24px;padding-bottom:24px}
+}
+</style>
+</head>
+<body>
+
+<header class="top">
+  <div class="top-in">
+    <a class="brand" href="/" aria-label="tgmcp"><span class="mark" aria-hidden="true">T</span>tgmcp</a>
+    <nav class="nav" aria-label="Main">
+      <a class="opt" href="#agent" data-i="nav.agent">Agent setup</a>
+      <a class="opt" href="https://github.com/lubluniky/tgmcp-one#readme" data-i="nav.docs">Docs</a>
+      <div class="lang" role="group" aria-label="Language" hidden>
+        <button type="button" data-lang="en" aria-pressed="true" aria-label="English">EN</button>
+        <button type="button" data-lang="uk" aria-pressed="false" aria-label="Українська">UA</button>
+        <button type="button" data-lang="ru" aria-pressed="false" aria-label="Русский">RU</button>
+      </div>
+      <a class="gh" href="https://github.com/lubluniky/tgmcp-one">
+        <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>
+        <span data-i="nav.source">Source</span>
+      </a>
+    </nav>
+  </div>
+</header>
+
+<main class="frame">
+
+  <section class="sec hero" aria-labelledby="h">
+    <a class="pill" href="https://github.com/lubluniky/tgmcp-one"><i aria-hidden="true"></i><span data-i="pill"><b>Open source</b> MIT licence</span></a>
+    <h1 id="h" data-i="h1">Your Telegram,<br>as an MCP server.</h1>
+    <p class="lede" data-i="lede">tgmcp lets Claude Code, Claude Desktop, Cursor or any other MCP client read your chats and, if you allow it, act in them. <strong>As you, not as a bot.</strong> Self-hosted, for up to three accounts.</p>
+
+    <div class="install" id="install">
+      <div class="tabs" role="tablist" aria-label="Operating system" hidden>
+        <button class="tab" role="tab" id="t-unix" aria-controls="p-unix" aria-selected="true">macOS / Linux</button>
+        <button class="tab" role="tab" id="t-win" aria-controls="p-win" aria-selected="false" tabindex="-1">Windows</button>
+        <span class="hint" aria-hidden="true" data-i="tabs.hint">install</span>
+      </div>
+      <div class="panel" id="p-unix" role="tabpanel" aria-labelledby="t-unix">
+        <span class="panel-os">macOS / Linux</span>
+        <div class="cmd">
+          <pre><span class="ps">$ </span><code id="c-unix">curl -fsSL <span class="u">https://tgmcp.one/install.sh</span> | sh</code></pre>
+          <button class="copy" type="button" data-copy="c-unix" hidden>
+            <svg class="icon i-copy" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h9"/></svg>
+            <svg class="icon i-ok" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>
+          </button>
+        </div>
+        <p class="note" data-i="note.unix">A prebuilt binary from GitHub Releases, checksum verified. No sudo: it goes to <code>~/.local/bin</code>.</p>
+      </div>
+      <div class="panel" id="p-win" role="tabpanel" aria-labelledby="t-win">
+        <span class="panel-os">Windows PowerShell</span>
+        <div class="cmd">
+          <pre><span class="ps">PS&gt; </span><code id="c-win">irm <span class="u">https://tgmcp.one/install.ps1</span> | iex</code></pre>
+          <button class="copy" type="button" data-copy="c-win" hidden>
+            <svg class="icon i-copy" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h9"/></svg>
+            <svg class="icon i-ok" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>
+          </button>
+        </div>
+        <p class="note" data-i="note.win"><span class="exp">Experimental</span>Never tested on a real Windows machine. Installs to <code>%LOCALAPPDATA%\Programs\tgmcp</code> and adds it to your PATH.</p>
+      </div>
+    </div>
+
+    <p class="after" data-i="after">Then run <code>tgmcp</code>. It opens a page in your browser where you sign in to Telegram.</p>
+
+    <div class="clients">
+      <em data-i="clients.with">Works with</em>
+      <span>Claude Code</span><span>Claude Desktop</span><span>Cursor</span><span data-i="clients.any">any MCP client</span>
+    </div>
+    <canvas class="sky" id="sky" aria-hidden="true"></canvas>
+  </section>
+
+  <section class="sec" id="agent" aria-labelledby="agent-h">
+    <div class="agent">
+      <div>
+        <p class="eyebrow" data-i="agent.eyebrow">Agent setup</p>
+        <h2 id="agent-h" data-i="agent.h">Or let your agent set it up.</h2>
+        <p class="sub" data-i="agent.sub">Paste one line into Claude Code, Codex, Cursor or any agent with a shell on your machine. It reads a short briefing and does the rest.</p>
+        <a class="more" href="/agent.txt"><b data-i="agent.more">Read agent.txt</b> <span aria-hidden="true">&rarr;</span></a>
+      </div>
+      <div class="prompt">
+        <pre><code id="c-agent" data-i="agent.prompt">Read <span class="u">https://tgmcp.one/agent.txt</span> and set up tgmcp for me.</code></pre>
+        <div class="prompt-bar">
+          <span data-i="agent.bar">Prompt for your agent</span>
+          <button class="btn" type="button" data-copy="c-agent" hidden>
+            <svg class="icon i-copy" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h9"/></svg>
+            <svg class="icon i-ok" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>
+            <span class="t">Copy</span>
+          </button>
+        </div>
+      </div>
+    </div>
+    <ol class="steps">
+      <li><span class="n">01</span><b data-i="s1.t">Installs tgmcp</b><p data-i="s1.d">Runs the install command for your system and checks that the binary works.</p></li>
+      <li><span class="n">02</span><b data-i="s2.t">Opens the sign-in page</b><p data-i="s2.d">You type your Telegram API credentials and login code into that page yourself, never into the chat.</p></li>
+      <li><span class="n">03</span><b data-i="s3.t">Connects your client</b><p data-i="s3.d">Adds tgmcp to the MCP client you name and checks that it lists the Telegram tools.</p></li>
+    </ol>
+  </section>
+
+  <section class="sec" aria-labelledby="feat-h">
+    <div class="feat-head">
+      <p class="eyebrow" data-i="feat.eyebrow">What you get</p>
+      <h2 id="feat-h" data-i="feat.h">A real Telegram client, behind MCP.</h2>
+    </div>
+    <ul class="grid">
+      <li>
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="8" r="3"/><path d="M3 19c0-3 2.7-5 6-5s6 2 6 5"/><path d="M16 5.2a3 3 0 0 1 0 5.6M18 14.3c1.8.7 3 2.3 3 4.7"/></svg>
+        <b data-i="f1.t">Up to three accounts</b>
+        <p data-i="f1.d">Like the official apps. One is the default; any tool call can name another.</p>
+      </li>
+      <li>
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 3 10 14"/><path d="M21 3l-7 18-4-7-7-4 18-7z"/></svg>
+        <b data-i="f2.t">As you, not a bot</b>
+        <p data-i="f2.d">It speaks MTProto to Telegram directly. No Bot API, no third-party service in between.</p>
+      </li>
+      <li>
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18M6.5 6.5h.01M9.5 6.5h.01"/></svg>
+        <b data-i="f3.t">Sign in in your browser</b>
+        <p data-i="f3.d">Phone and code, or a QR code, on a local page. Nothing to edit by hand.</p>
+      </li>
+      <li>
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l7 3v5c0 4.5-3 8.3-7 10-4-1.7-7-5.5-7-10V6l7-3z"/><path d="M9 12l2 2 4-4"/></svg>
+        <b data-i="f4.t">Access levels</b>
+        <p data-i="f4.d">A token is <code>read</code>, <code>write</code> or <code>full</code>. Any account can be switched to read-only for every client.</p>
+      </li>
+      <li>
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/><path d="M7 7.5h.01M7 16.5h.01"/></svg>
+        <b data-i="f5.t">Self-hosted</b>
+        <p data-i="f5.d">Your sessions stay on your machine, in a data directory only your user can read.</p>
+      </li>
+      <li>
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="12" r="2"/><circle cx="19" cy="6" r="2"/><circle cx="19" cy="18" r="2"/><path d="M6.9 11.2 17.1 6.8M6.9 12.8l10.2 4.4"/></svg>
+        <b data-i="f6.t">Local or remote</b>
+        <p data-i="f6.d">Clients on the same machine connect over stdio; others over HTTP with an access token.</p>
+      </li>
+    </ul>
+  </section>
+
+  <section class="sec warn" aria-labelledby="sec-h">
+    <div class="badge" aria-hidden="true"><svg class="icon" viewBox="0 0 24 24"><path d="M12 4 2.5 20h19L12 4z"/><path d="M12 10v4M12 17h.01"/></svg></div>
+    <div>
+      <h2 id="sec-h" data-i="sec.h">It gives software the keys to your Telegram account.</h2>
+      <p data-i="sec.p">Whatever a tool reads goes to your AI client and on to its model provider. Anyone who can message you can put text in front of the model, so give clients the lowest access level that does the job.</p>
+      <a class="more" href="https://github.com/lubluniky/tgmcp-one#security"><b data-i="sec.more">Read the security section first</b> <span aria-hidden="true">&rarr;</span></a>
+    </div>
+  </section>
+
+  <footer class="sec">
+    <div class="who"><span class="mark" aria-hidden="true">T</span><span data-i="foot.who">tgmcp is an unofficial client, not affiliated with Telegram.</span></div>
+    <nav aria-label="Project">
+      <a href="https://github.com/lubluniky/tgmcp-one" data-i="foot.source">Source code</a>
+      <a href="https://github.com/lubluniky/tgmcp-one#readme">README</a>
+      <a href="https://github.com/lubluniky/tgmcp-one/blob/main/LICENSE" data-i="foot.licence">MIT licence</a>
+      <a href="/agent.txt">agent.txt</a>
+    </nav>
+  </footer>
+  <div class="end" aria-hidden="true"></div>
+
+</main>
+
+<script>
+(function () {
+  var d = document, root = d.documentElement;
+  root.classList.add("js");
+
+  // English is the page itself; the other languages replace it in place.
+  var T = {
+    uk: {
+      "title": "tgmcp: MCP-сервер Telegram для ваших особистих акаунтів",
+      "desc": "tgmcp — це MCP-сервер для ваших особистих акаунтів Telegram, який працює на вашій машині. Claude Code, Claude Desktop, Cursor чи будь-який MCP-клієнт може читати ваші чати і, якщо ви дозволите, діяти в них: від вашого імені, а не як бот.",
+      "nav.agent": "Налаштування агентом",
+      "nav.docs": "Документація",
+      "nav.source": "Код",
+      "pill": "<b>Відкритий код</b> ліцензія MIT",
+      "h1": "Ваш Telegram<br>як MCP-сервер.",
+      "lede": "tgmcp дає Claude Code, Claude Desktop, Cursor та будь-якому іншому MCP-клієнту читати ваші чати і, якщо ви дозволите, діяти в них. <strong>Від вашого імені, а не як бот.</strong> Працює на вашій машині, до трьох акаунтів.",
+      "tabs.hint": "встановлення",
+      "note.unix": "Готовий бінарник із GitHub Releases, контрольна сума перевіряється. Без sudo: встановлюється в <code>~/.local/bin</code>.",
+      "note.win": "<span class=\"exp\">Експериментально</span>На справжній Windows ще не перевірялося. Встановлюється в <code>%LOCALAPPDATA%\\Programs\\tgmcp</code> і додається до PATH.",
+      "after": "Потім запустіть <code>tgmcp</code>. Відкриється сторінка в браузері, де ви входите в Telegram.",
+      "clients.with": "Працює з",
+      "clients.any": "будь-який MCP-клієнт",
+      "agent.eyebrow": "Налаштування агентом",
+      "agent.h": "Або нехай усе налаштує ваш агент.",
+      "agent.sub": "Вставте один рядок у Claude Code, Codex, Cursor або будь-якого агента з доступом до термінала на вашій машині. Він прочитає коротку інструкцію і зробить решту.",
+      "agent.more": "Відкрити agent.txt",
+      "agent.prompt": "Прочитай <span class=\"u\">https://tgmcp.one/agent.txt</span> і налаштуй мені tgmcp.",
+      "agent.bar": "Промпт для вашого агента",
+      "s1.t": "Встановлює tgmcp",
+      "s1.d": "Запускає команду встановлення для вашої системи і перевіряє, що бінарник працює.",
+      "s2.t": "Відкриває сторінку входу",
+      "s2.d": "Дані Telegram API і код входу ви вводите на цій сторінці самі, а не в чат.",
+      "s3.t": "Підключає ваш клієнт",
+      "s3.d": "Додає tgmcp до MCP-клієнта, який ви назвете, і перевіряє, що в ньому з’явилися інструменти Telegram.",
+      "feat.eyebrow": "Що всередині",
+      "feat.h": "Справжній клієнт Telegram за MCP.",
+      "f1.t": "До трьох акаунтів",
+      "f1.d": "Як в офіційних застосунках. Один акаунт основний; у будь-якому виклику можна вказати інший.",
+      "f2.t": "Від вашого імені, не бот",
+      "f2.d": "Спілкується з Telegram напряму через MTProto. Без Bot API і без сторонніх сервісів посередині.",
+      "f3.t": "Вхід через браузер",
+      "f3.d": "Телефон і код або QR-код на локальній сторінці. Нічого не треба правити вручну.",
+      "f4.t": "Рівні доступу",
+      "f4.d": "У токена рівень <code>read</code>, <code>write</code> або <code>full</code>. Будь-який акаунт можна зробити доступним лише для читання для всіх клієнтів.",
+      "f5.t": "На вашій машині",
+      "f5.d": "Сесії залишаються у вас, у каталозі даних, який читає лише ваш користувач.",
+      "f6.t": "Локально або віддалено",
+      "f6.d": "Клієнти на тій самій машині підключаються через stdio, інші через HTTP з токеном доступу.",
+      "sec.h": "Ви даєте програмі ключі від свого акаунта Telegram.",
+      "sec.p": "Усе, що читає інструмент, потрапляє до вашого ШІ-клієнта і далі до провайдера моделі. Будь-хто, хто може вам написати, може підсунути моделі свій текст, тому давайте клієнтам найнижчий рівень доступу, якого вистачає для завдання.",
+      "sec.more": "Спершу прочитайте розділ про безпеку",
+      "foot.who": "tgmcp — неофіційний клієнт, не пов’язаний із Telegram.",
+      "foot.source": "Вихідний код",
+      "foot.licence": "Ліцензія MIT",
+      "copy": "Скопіювати", "copied": "Скопійовано", "select": "Натисніть Ctrl+C"
+    },
+    ru: {
+      "title": "tgmcp: MCP-сервер Telegram для ваших личных аккаунтов",
+      "desc": "tgmcp — это MCP-сервер для ваших личных аккаунтов Telegram, который работает на вашей машине. Claude Code, Claude Desktop, Cursor или любой MCP-клиент может читать ваши чаты и, если вы разрешите, действовать в них: от вашего имени, а не как бот.",
+      "nav.agent": "Настройка агентом",
+      "nav.docs": "Документация",
+      "nav.source": "Код",
+      "pill": "<b>Открытый код</b> лицензия MIT",
+      "h1": "Ваш Telegram<br>как MCP-сервер.",
+      "lede": "tgmcp даёт Claude Code, Claude Desktop, Cursor и любому другому MCP-клиенту читать ваши чаты и, если вы разрешите, действовать в них. <strong>От вашего имени, а не как бот.</strong> Работает на вашей машине, до трёх аккаунтов.",
+      "tabs.hint": "установка",
+      "note.unix": "Готовый бинарник из GitHub Releases, контрольная сумма проверяется. Без sudo: ставится в <code>~/.local/bin</code>.",
+      "note.win": "<span class=\"exp\">Экспериментально</span>На настоящей Windows ещё не проверялось. Ставится в <code>%LOCALAPPDATA%\\Programs\\tgmcp</code> и добавляется в PATH.",
+      "after": "Затем запустите <code>tgmcp</code>. Откроется страница в браузере, где вы входите в Telegram.",
+      "clients.with": "Работает с",
+      "clients.any": "любой MCP-клиент",
+      "agent.eyebrow": "Настройка агентом",
+      "agent.h": "Или пусть всё настроит ваш агент.",
+      "agent.sub": "Вставьте одну строку в Claude Code, Codex, Cursor или любого агента с доступом к терминалу на вашей машине. Он прочитает короткую инструкцию и сделает остальное.",
+      "agent.more": "Открыть agent.txt",
+      "agent.prompt": "Прочитай <span class=\"u\">https://tgmcp.one/agent.txt</span> и настрой мне tgmcp.",
+      "agent.bar": "Промпт для вашего агента",
+      "s1.t": "Устанавливает tgmcp",
+      "s1.d": "Запускает команду установки для вашей системы и проверяет, что бинарник работает.",
+      "s2.t": "Открывает страницу входа",
+      "s2.d": "Данные Telegram API и код входа вы вводите на этой странице сами, а не в чат.",
+      "s3.t": "Подключает ваш клиент",
+      "s3.d": "Добавляет tgmcp в MCP-клиент, который вы назовёте, и проверяет, что в нём появились инструменты Telegram.",
+      "feat.eyebrow": "Что внутри",
+      "feat.h": "Настоящий клиент Telegram за MCP.",
+      "f1.t": "До трёх аккаунтов",
+      "f1.d": "Как в официальных приложениях. Один аккаунт основной; в любом вызове можно указать другой.",
+      "f2.t": "От вашего имени, не бот",
+      "f2.d": "Общается с Telegram напрямую по MTProto. Без Bot API и без сторонних сервисов посередине.",
+      "f3.t": "Вход через браузер",
+      "f3.d": "Телефон и код или QR-код на локальной странице. Ничего не нужно править руками.",
+      "f4.t": "Уровни доступа",
+      "f4.d": "У токена уровень <code>read</code>, <code>write</code> или <code>full</code>. Любой аккаунт можно сделать доступным только для чтения для всех клиентов.",
+      "f5.t": "На вашей машине",
+      "f5.d": "Сессии остаются у вас, в каталоге данных, который читает только ваш пользователь.",
+      "f6.t": "Локально или удалённо",
+      "f6.d": "Клиенты на той же машине подключаются по stdio, остальные по HTTP с токеном доступа.",
+      "sec.h": "Вы даёте программе ключи от своего аккаунта Telegram.",
+      "sec.p": "Всё, что читает инструмент, уходит вашему ИИ-клиенту и дальше провайдеру модели. Любой, кто может вам написать, может подсунуть модели свой текст, поэтому давайте клиентам самый низкий уровень доступа, которого хватает для задачи.",
+      "sec.more": "Сначала прочитайте раздел о безопасности",
+      "foot.who": "tgmcp — неофициальный клиент, не связан с Telegram.",
+      "foot.source": "Исходный код",
+      "foot.licence": "Лицензия MIT",
+      "copy": "Скопировать", "copied": "Скопировано", "select": "Нажмите Ctrl+C"
+    }
+  };
+  var EN = { "title": d.title, "copy": "Copy", "copied": "Copied", "select": "Press Ctrl+C" };
+  var meta = d.querySelector('meta[name="description"]');
+  if (meta) EN.desc = meta.getAttribute("content");
+  var nodes = Array.prototype.slice.call(d.querySelectorAll("[data-i]"));
+  nodes.forEach(function (n) { EN[n.getAttribute("data-i")] = n.innerHTML; });
+  var lang = "en";
+  function tr(key) { var t = T[lang]; return t && t[key] || EN[key] || ""; }
+
+  var langButtons = Array.prototype.slice.call(d.querySelectorAll("[data-lang]"));
+  var copyButtons = Array.prototype.slice.call(d.querySelectorAll("[data-copy]"));
+  function labelCopy(btn) {
+    var src = d.getElementById(btn.getAttribute("data-copy"));
+    var label = btn.querySelector(".t");
+    if (label) label.textContent = tr("copy");
+    btn.setAttribute("aria-label", tr("copy") + ": " + src.textContent);
+  }
+  function setLang(next) {
+    lang = next;
+    root.lang = next;
+    nodes.forEach(function (n) { n.innerHTML = tr(n.getAttribute("data-i")); });
+    d.title = tr("title");
+    if (meta) meta.setAttribute("content", tr("desc"));
+    langButtons.forEach(function (b) {
+      b.setAttribute("aria-pressed", b.getAttribute("data-lang") === next ? "true" : "false");
+    });
+    copyButtons.forEach(labelCopy);
+  }
+  function detect() {
+    var m = /[?&]lang=(en|uk|ru)(&|$)/.exec(location.search);
+    if (m) return m[1];
+    try {
+      var saved = localStorage.getItem("lang");
+      if (saved === "en" || saved === "uk" || saved === "ru") return saved;
+    } catch (e) {}
+    var list = navigator.languages && navigator.languages.length ? navigator.languages : [navigator.language || "en"];
+    for (var i = 0; i < list.length; i++) {
+      var code = String(list[i]).toLowerCase().slice(0, 2);
+      if (code === "en" || code === "uk" || code === "ru") return code;
+    }
+    return "en";
+  }
+  langButtons.forEach(function (b) {
+    b.addEventListener("click", function () {
+      var next = b.getAttribute("data-lang");
+      try { localStorage.setItem("lang", next); } catch (e) {}
+      setLang(next);
+    });
+  });
+  if (langButtons.length) langButtons[0].parentNode.hidden = false;
+
+  // Install tabs: both commands are in the page; show one at a time.
+  var list = d.querySelector('[role="tablist"]');
+  var tabs = list ? Array.prototype.slice.call(list.querySelectorAll('[role="tab"]')) : [];
+  function select(tab, focus) {
+    tabs.forEach(function (t) {
+      var on = t === tab;
+      t.setAttribute("aria-selected", on ? "true" : "false");
+      t.tabIndex = on ? 0 : -1;
+      d.getElementById(t.getAttribute("aria-controls")).hidden = !on;
+    });
+    if (focus) tab.focus();
+  }
+  tabs.forEach(function (t, i) {
+    t.addEventListener("click", function () { select(t); });
+    t.addEventListener("keydown", function (e) {
+      var step = e.key === "ArrowRight" ? 1 : e.key === "ArrowLeft" ? -1 : 0;
+      if (!step) return;
+      e.preventDefault();
+      select(tabs[(i + step + tabs.length) % tabs.length], true);
+    });
+  });
+  if (tabs.length) {
+    list.hidden = false;
+    var os = navigator.userAgentData && navigator.userAgentData.platform || navigator.platform || "";
+    select(tabs[/win/i.test(os) ? 1 : 0]);
+  }
+
+  // Copy buttons.
+  function fallback(text) {
+    var ta = d.createElement("textarea");
+    ta.value = text;
+    ta.setAttribute("readonly", "");
+    ta.className = "offscreen";
+    d.body.appendChild(ta);
+    ta.select();
+    var ok = false;
+    try { ok = d.execCommand("copy"); } catch (e) {}
+    d.body.removeChild(ta);
+    return ok ? Promise.resolve() : Promise.reject();
+  }
+  copyButtons.forEach(function (btn) {
+    var label = btn.querySelector(".t");
+    var timer;
+    btn.hidden = false;
+    btn.addEventListener("click", function () {
+      var src = d.getElementById(btn.getAttribute("data-copy"));
+      var text = src.textContent;
+      var p = navigator.clipboard && window.isSecureContext
+        ? navigator.clipboard.writeText(text).catch(function () { return fallback(text); })
+        : fallback(text);
+      p.then(function () {
+        btn.classList.add("done");
+        if (label) label.textContent = tr("copied");
+      }, function () {
+        var r = d.createRange();
+        r.selectNodeContents(src);
+        var s = window.getSelection();
+        s.removeAllRanges();
+        s.addRange(r);
+        if (label) label.textContent = tr("select");
+      });
+      clearTimeout(timer);
+      timer = setTimeout(function () {
+        btn.classList.remove("done");
+        if (label) label.textContent = tr("copy");
+      }, 1800);
+    });
+  });
+
+  setLang(detect());
+
+  // Hero background: paper planes circling the headline, in WebGL.
+  // No library: one small mesh, two shaders, a draw call per plane.
+  (function () {
+    var cv = d.getElementById("sky");
+    if (!cv || !window.requestAnimationFrame) return;
+    var gl = null;
+    try {
+      gl = cv.getContext("webgl", { alpha: true, antialias: true, premultipliedAlpha: true, powerPreference: "low-power" });
+    } catch (e) {}
+    if (!gl) return;
+    var hero = cv.parentNode;
+    var mq = function (q) { return window.matchMedia ? window.matchMedia(q) : { matches: false }; };
+    var darkQ = mq("(prefers-color-scheme: dark)"), stillQ = mq("(prefers-reduced-motion: reduce)");
+
+    function shader(type, src) {
+      var s = gl.createShader(type);
+      gl.shaderSource(s, src); gl.compileShader(s);
+      return gl.getShaderParameter(s, gl.COMPILE_STATUS) ? s : null;
+    }
+    function program(vs, fs, names) {
+      var a = shader(gl.VERTEX_SHADER, vs), b = shader(gl.FRAGMENT_SHADER, "precision mediump float;" + fs);
+      if (!a || !b) return null;
+      var p = gl.createProgram();
+      gl.attachShader(p, a); gl.attachShader(p, b); gl.linkProgram(p);
+      if (!gl.getProgramParameter(p, gl.LINK_STATUS)) return null;
+      var u = { p: p };
+      names.split(" ").forEach(function (n) { u[n] = gl.getUniformLocation(p, n); });
+      return u;
+    }
+    var FOG = "uniform vec3 uCam;uniform vec2 uFog;uniform float uAlpha;varying vec3 vW;" +
+      "float fog(){return uAlpha*mix(1.,.1,smoothstep(uFog.x,uFog.y,length(uCam-vW)));}";
+    // A plane: flat facets, lit from the upper left, with a soft rim.
+    var plane = program(
+      "attribute vec3 aPos,aNor;attribute float aAo;uniform mat4 uVP;uniform mat3 uRot;uniform vec3 uOff;uniform float uSize;" +
+      "varying vec3 vN,vW;varying float vAo;" +
+      "void main(){vW=uOff+uRot*(aPos*uSize);vN=uRot*aNor;vAo=aAo;gl_Position=uVP*vec4(vW,1.);}",
+      FOG + "uniform vec3 uLit,uShade,uRim;varying vec3 vN;varying float vAo;" +
+      "void main(){vec3 n=normalize(vN),v=normalize(uCam-vW);if(dot(n,v)<0.)n=-n;" +
+      "float df=max(dot(n,normalize(vec3(-.4,.82,.42))),0.);float rim=pow(1.-max(dot(n,v),0.),2.5);" +
+      "vec3 c=mix(uShade,uLit,.1+.9*df)*vAo+uRim*rim*.4;float a=fog();gl_FragColor=vec4(c*a,a);}",
+      "uVP uRot uOff uSize uCam uFog uAlpha uLit uShade uRim");
+    // A trail: a tapering ribbon along the path behind a plane.
+    var trail = program(
+      "attribute vec2 aT;uniform mat4 uVP;uniform vec4 uPath;uniform vec4 uWave;varying vec3 vW;varying float vK;" +
+      "void main(){float th=uPath.x+aT.x*uPath.w;float r=uPath.y+aT.y*uWave.w*(1.-aT.x);" +
+      "vW=vec3(r*cos(th),uPath.z+uWave.x*sin(th*uWave.y+uWave.z),r*sin(th));vK=1.-aT.x;gl_Position=uVP*vec4(vW,1.);}",
+      FOG + "uniform vec3 uTint;varying float vK;void main(){float a=fog()*vK*vK*.55;gl_FragColor=vec4(uTint*a,a);}",
+      "uVP uPath uWave uCam uFog uAlpha uTint");
+    if (!plane || !trail) return;
+
+    // The mesh: nose, wing folds, wing tips, the two creases, the keel.
+    var N = [1.35, 0, 0], CL = [-1, 0, -0.14], CR = [-1, 0, 0.14], ML = [-1, 0.03, -0.56], MR = [-1, 0.03, 0.56],
+      TL = [-1, 0.2, -1.02], TR = [-1, 0.2, 1.02], K = [-1, -0.5, 0];
+    var tris = [[N, CL, ML, 1, 0.7, 0.92], [N, ML, TL, 1, 0.92, 1], [N, MR, CR, 1, 0.92, 0.7], [N, TR, MR, 1, 1, 0.92],
+      [N, K, CL, 0.9, 0.62, 0.74], [N, CR, K, 0.9, 0.74, 0.62]];
+    var mesh = [];
+    tris.forEach(function (q) {
+      var a = q[0], b = q[1], c = q[2];
+      var e = [b[0] - a[0], b[1] - a[1], b[2] - a[2]], f = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+      var n = [e[1] * f[2] - e[2] * f[1], e[2] * f[0] - e[0] * f[2], e[0] * f[1] - e[1] * f[0]];
+      for (var i = 0; i < 3; i++) mesh.push(q[i][0], q[i][1], q[i][2], n[0], n[1], n[2], q[3 + i]);
+    });
+    var meshBuf = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, meshBuf);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(mesh), gl.STATIC_DRAW);
+    var SEG = 28, strip = [];
+    for (var k = 0; k <= SEG; k++) strip.push(k / SEG, -1, k / SEG, 1);
+    var stripBuf = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, stripBuf);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(strip), gl.STATIC_DRAW);
+
+    var seed = 5;
+    function rnd() { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 4294967296; }
+    var flock = [];
+    for (var i = 0; i < 44; i++) {
+      var r = 4.6 + 8.4 * Math.pow(rnd(), 0.8);
+      flock.push({
+        r: r, y: (rnd() * 2 - 1) * 3.4, th: rnd() * 6.2832,
+        w: (0.28 + rnd() * 0.2) / Math.sqrt(r),
+        amp: 0.25 + rnd() * 0.75, m: 2 + Math.floor(rnd() * 3), ph: rnd() * 6.2832,
+        size: 0.34 + rnd() * 0.3, bank: 0.35 + rnd() * 0.35, z: 0
+      });
+    }
+
+    var W = 1, H = 1, dist = 21, yaw = 0, pitch = 0, aimYaw = 0, aimPitch = 0;
+    var VP = new Float32Array(16), ROT = new Float32Array(9), cam = [0, 0, 0];
+    function camera() {
+      var asp = W / H, fl = 1 / Math.tan(0.33), near = 0.5, far = 90;
+      dist = 21 / Math.pow(Math.min(1, asp / 1.3), 0.55);
+      var px = 0.36 + pitch, rz = -0.1, ry = yaw;
+      var cx = Math.cos(px), sx = Math.sin(px), cz = Math.cos(rz), sz = Math.sin(rz), cy = Math.cos(ry), sy = Math.sin(ry);
+      // R = Rx * Rz * Ry, as rows.
+      var m = [cz * cy, -sz, cz * sy,
+        cx * sz * cy + sx * sy, cx * cz, cx * sz * sy - sx * cy,
+        sx * sz * cy - cx * sy, sx * cz, sx * sz * sy + cx * cy];
+      cam[0] = m[6] * dist; cam[1] = m[7] * dist; cam[2] = m[8] * dist;
+      var A = (far + near) / (near - far), B = 2 * far * near / (near - far);
+      for (var c = 0; c < 3; c++) {
+        VP[c * 4] = fl / asp * m[c];
+        VP[c * 4 + 1] = fl * m[3 + c];
+        VP[c * 4 + 2] = A * m[6 + c];
+        VP[c * 4 + 3] = -m[6 + c];
+      }
+      VP[12] = 0; VP[13] = 0; VP[14] = -A * dist + B; VP[15] = dist;
+    }
+    function common(u, dark) {
+      gl.uniformMatrix4fv(u.uVP, false, VP);
+      gl.uniform3f(u.uCam, cam[0], cam[1], cam[2]);
+      gl.uniform2f(u.uFog, dist - 9, dist + 13);
+      gl.uniform1f(u.uAlpha, dark ? 1 : 0.9);
+    }
+    function draw(t) {
+      var dark = darkQ.matches;
+      yaw += (aimYaw - yaw) * 0.04; pitch += (aimPitch - pitch) * 0.04;
+      camera();
+      gl.viewport(0, 0, cv.width, cv.height);
+      gl.clearColor(0, 0, 0, 0);
+      gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+      gl.enable(gl.BLEND);
+      gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+
+      // Trails first, without writing depth.
+      gl.disable(gl.DEPTH_TEST);
+      gl.useProgram(trail.p);
+      common(trail, dark);
+      if (dark) gl.uniform3f(trail.uTint, 0.26, 0.7, 1); else gl.uniform3f(trail.uTint, 0.1, 0.56, 0.9);
+      gl.bindBuffer(gl.ARRAY_BUFFER, stripBuf);
+      gl.enableVertexAttribArray(0);
+      gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 8, 0);
+      flock.forEach(function (p) {
+        var th = p.th - p.w * t;
+        gl.uniform4f(trail.uPath, th + 0.9 * p.size / p.r, p.r, p.y, 0.5 + 2.2 / p.r);
+        gl.uniform4f(trail.uWave, p.amp, p.m, p.ph, p.size * 0.11);
+        gl.drawArrays(gl.TRIANGLE_STRIP, 0, (SEG + 1) * 2);
+      });
+
+      // Then the planes, far to near.
+      gl.enable(gl.DEPTH_TEST);
+      gl.useProgram(plane.p);
+      common(plane, dark);
+      if (dark) {
+        gl.uniform3f(plane.uLit, 0.97, 0.985, 1); gl.uniform3f(plane.uShade, 0.05, 0.36, 0.66); gl.uniform3f(plane.uRim, 0.4, 0.78, 1);
+      } else {
+        gl.uniform3f(plane.uLit, 0.5, 0.82, 1); gl.uniform3f(plane.uShade, 0.02, 0.4, 0.74); gl.uniform3f(plane.uRim, 0.85, 0.95, 1);
+      }
+      gl.bindBuffer(gl.ARRAY_BUFFER, meshBuf);
+      gl.enableVertexAttribArray(1); gl.enableVertexAttribArray(2);
+      gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 28, 0);
+      gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 28, 12);
+      gl.vertexAttribPointer(2, 1, gl.FLOAT, false, 28, 24);
+      flock.forEach(function (p) {
+        var th = p.th - p.w * t;
+        p.c = Math.cos(th); p.s = Math.sin(th);
+        p.py = p.y + p.amp * Math.sin(th * p.m + p.ph);
+        p.z = p.r * (p.c * cam[0] + p.s * cam[2]);
+      });
+      flock.slice().sort(function (a, b) { return a.z - b.z; }).forEach(function (p) {
+        var th = p.th - p.w * t;
+        // Forward along the path (the angle decreases), banked towards the centre.
+        var f = [p.r * p.s, -p.amp * p.m * Math.cos(th * p.m + p.ph), -p.r * p.c];
+        var fl = Math.sqrt(f[0] * f[0] + f[1] * f[1] + f[2] * f[2]);
+        f[0] /= fl; f[1] /= fl; f[2] /= fl;
+        var r = [-f[2], 0, f[0]], rl = Math.sqrt(r[0] * r[0] + r[2] * r[2]) || 1;
+        r[0] /= rl; r[2] /= rl;
+        var u = [r[1] * f[2] - r[2] * f[1], r[2] * f[0] - r[0] * f[2], r[0] * f[1] - r[1] * f[0]];
+        var side = -(r[0] * p.c + r[2] * p.s) < 0 ? -1 : 1;
+        var roll = p.bank + 0.1 * Math.sin(t * 0.9 + p.ph), cr = Math.cos(roll), sr = Math.sin(roll) * side;
+        ROT[0] = f[0]; ROT[1] = f[1]; ROT[2] = f[2];
+        ROT[3] = u[0] * cr + r[0] * sr; ROT[4] = u[1] * cr + r[1] * sr; ROT[5] = u[2] * cr + r[2] * sr;
+        ROT[6] = r[0] * cr - u[0] * sr; ROT[7] = r[1] * cr - u[1] * sr; ROT[8] = r[2] * cr - u[2] * sr;
+        gl.uniformMatrix3fv(plane.uRot, false, ROT);
+        gl.uniform3f(plane.uOff, p.r * p.c, p.py, p.r * p.s);
+        gl.uniform1f(plane.uSize, p.size);
+        gl.drawArrays(gl.TRIANGLES, 0, 18);
+      });
+      gl.disableVertexAttribArray(1); gl.disableVertexAttribArray(2);
+    }
+    [plane, trail].forEach(function (u, i) {
+      (i ? ["aT"] : ["aPos", "aNor", "aAo"]).forEach(function (n, j) { gl.bindAttribLocation(u.p, j, n); });
+      gl.linkProgram(u.p);
+      Object.keys(u).forEach(function (n) { if (n !== "p") u[n] = gl.getUniformLocation(u.p, n); });
+    });
+
+    var raf = 0, seen = true, t0 = 0, T0 = 40;
+    function frame(now) {
+      raf = 0;
+      if (!t0) t0 = now;
+      draw(T0 + (now - t0) / 1000);
+      play();
+    }
+    function play() {
+      if (!raf && seen && !d.hidden && !stillQ.matches) raf = requestAnimationFrame(frame);
+    }
+    function size() {
+      var ratio = Math.min(window.devicePixelRatio || 1, 2);
+      W = hero.clientWidth || 1; H = hero.clientHeight || 1;
+      var w = Math.round(W * ratio), h = Math.round(H * ratio);
+      if (cv.width !== w || cv.height !== h) { cv.width = w; cv.height = h; }
+      if (!raf) draw(T0);
+    }
+    size();
+    window.addEventListener("resize", size);
+    if (window.ResizeObserver) new ResizeObserver(size).observe(hero);
+    if (window.IntersectionObserver) {
+      new IntersectionObserver(function (e) { seen = e[0].isIntersecting; play(); }).observe(hero);
+    }
+    d.addEventListener("visibilitychange", play);
+    window.addEventListener("pointermove", function (e) {
+      aimYaw = (e.clientX / window.innerWidth - 0.5) * 0.5;
+      aimPitch = (e.clientY / window.innerHeight - 0.5) * 0.14;
+    }, { passive: true });
+    [darkQ, stillQ].forEach(function (q) {
+      if (q.addEventListener) q.addEventListener("change", function () { if (!raf) draw(T0); play(); });
+    });
+    cv.addEventListener("webglcontextlost", function (e) { e.preventDefault(); seen = false; });
+    root.classList.add("gl");
+    play();
+  })();
+})();
+</script>
+</body>
+</html>

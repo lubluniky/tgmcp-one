@@ -1,0 +1,46 @@
+name: Release
+
+# Push a tag like v0.1.0 to build the archives with scripts/build-release.sh
+# and publish them, with SHA256SUMS, as a GitHub release. The install scripts
+# on tgmcp.one download from the latest release.
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    name: build and publish
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      # The release is tested and built with this exact Go toolchain (security
+      # fixes of the 1.25 line); Go downloads it on first use, go.mod stays at
+      # "go 1.25.0". Set on the steps, so that nothing set in the job
+      # environment (setup-go may set GOTOOLCHAIN=local) overrides it. The
+      # build log's first line shows the toolchain that was used.
+      - name: Test
+        env:
+          GOTOOLCHAIN: go1.25.14
+        run: go test -race -count=1 ./...
+      - name: Build release archives
+        env:
+          GOTOOLCHAIN: go1.25.14
+        run: scripts/build-release.sh "$GITHUB_REF_NAME"
+      - name: Create GitHub release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          flags=(--title "tgmcp $GITHUB_REF_NAME" --generate-notes --verify-tag)
+          # A tag with a suffix (v0.2.0-rc.1) is a pre-release, which
+          # releases/latest (used by the install scripts) skips.
+          case "$GITHUB_REF_NAME" in *-*) flags+=(--prerelease) ;; esac
+          gh release create "$GITHUB_REF_NAME" "${flags[@]}" dist/*
