@@ -130,6 +130,14 @@ func newRuntime(acc *account, cfg netConfig, tr transport, kv *kvStore, interact
 		// are (the default), they would be delivered a second time by the
 		// difference the manager fetches when it starts.
 		BeforeRun: updates.BeforeRunBuffer,
+		// A gap in the updates is normally filled by fetching the difference.
+		// These two are called when that fails: Telegram answers that the
+		// difference is too long, or rejects the stored state, and the
+		// manager goes on from the current state. What happened in between
+		// never reaches the handler. The manager only logs that; the readers
+		// of the event feed have to be told.
+		OnChannelGap: rt.onChannelGap,
+		OnTooLong:    func() { rt.reportGap(0) },
 	})
 	rt.sender = message.NewSender(rt.api).
 		WithUploader(uploader.NewUploader(rt.api)).
@@ -214,11 +222,12 @@ func (rt *runtime) run() {
 	rt.exitErr = err
 }
 
-// stop stops the runtime and waits for it, at most stopTimeout. It must not
-// be called from a callback of the client.
-func (rt *runtime) stop() bool {
+// stop stops the runtime and waits for it, at most timeout: stopTimeout,
+// except in tests. It reports whether the runtime has stopped. It must not be
+// called from a callback of the client.
+func (rt *runtime) stop(timeout time.Duration) bool {
 	rt.cancel()
-	timer := time.NewTimer(stopTimeout)
+	timer := time.NewTimer(timeout)
 	defer timer.Stop()
 	select {
 	case <-rt.done:
@@ -314,11 +323,57 @@ func (rt *runtime) dispatch(d tg.UpdateDispatcher) func(ctx context.Context, u t
 	}
 }
 
+// onChannelGap is called when Telegram answered that the difference of a
+// channel or supergroup is too long.
+func (rt *runtime) onChannelGap(gap updates.ChannelGap) {
+	if gap.RemotePts == gap.LocalPts+1 {
+		// Nothing was lost: Telegram gave the answer although the channel has
+		// nothing new, and the manager moved one step on to get out of it. A
+		// difference that is too long is more than one request can hold.
+		return
+	}
+	rt.reportGap(gap.ChannelID)
+}
+
+// reportGap tells the readers of the event feed that updates were lost for
+// good: those of a channel or supergroup, or with channelID 0 those of the
+// private chats and basic groups. Without the event a reader takes the feed
+// for complete.
+func (rt *runtime) reportGap(channelID int64) {
+	rt.acc.feed.push(core.Event{Kind: core.EventGap, ChannelID: channelID})
+}
+
+// eventTime returns when a message event happened: when the message was sent
+// or, for an edit, edited. Updates do not always arrive when they happen:
+// what the account missed while it was offline is delivered after it
+// reconnects. The zero time, for which the feed takes the current time, is
+// returned where the message does not tell.
+func eventTime(kind core.EventKind, msg tg.MessageClass) time.Time {
+	var date int
+	switch m := msg.(type) {
+	case *tg.Message:
+		date = m.Date
+		if kind == core.EventEditedMessage {
+			// Not the date of the message: an edit without a date did not
+			// happen when the message was sent.
+			date = m.EditDate
+		}
+	case *tg.MessageService:
+		if kind == core.EventNewMessage {
+			date = m.Date
+		}
+	}
+	if date <= 0 {
+		return time.Time{}
+	}
+	return time.Unix(int64(date), 0)
+}
+
 // registerEvents feeds message updates into the event feed of the account.
 func (rt *runtime) registerEvents(d tg.UpdateDispatcher) {
 	f := rt.acc.feed
 	message := func(kind core.EventKind, msg tg.MessageClass, e tg.Entities) error {
-		f.push(core.Event{Kind: kind, Message: msg, Entities: e})
+		f.push(core.Event{Kind: kind, Time: eventTime(kind, msg), Message: msg, Entities: e})
 		return nil
 	}
 	d.OnNewMessage(func(_ context.Context, e tg.Entities, u *tg.UpdateNewMessage) error {

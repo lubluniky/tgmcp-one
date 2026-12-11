@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/gotd/log/logslog"
 	"github.com/gotd/td/bin"
 	"github.com/gotd/td/telegram"
 	"github.com/gotd/td/telegram/auth"
@@ -33,6 +34,9 @@ const (
 	msgSignedOut = "This account is signed out. Sign in again."
 	msgRetrying  = "The connection to Telegram failed. Retrying."
 	msgShutDown  = "tgmcp is shutting down."
+	// msgStillStopping is shown while startLater is set.
+	msgStillStopping = "The previous connection of this account is still shutting down. The account connects again " +
+		"by itself as soon as it has stopped. Restart tgmcp if this does not change within a minute."
 )
 
 // errSessionDamaged reports a session file that gotd cannot load.
@@ -41,6 +45,10 @@ var errSessionDamaged = errors.New("session file is damaged")
 // errSessionOtherServers reports a session of the production servers while
 // the test servers are configured, or the other way round.
 var errSessionOtherServers = errors.New("session belongs to other Telegram servers")
+
+// errStillStopping reports that the previous client of the account was told
+// to stop and has not exited yet: see account.stopping.
+var errStillStopping = errors.New("the previous client has not stopped yet")
 
 // account is one Telegram account: the stable part that survives restarts of
 // its client. It implements core.Account.
@@ -75,6 +83,17 @@ type account struct {
 	removed bool
 	// rt is the running client, nil when stopped.
 	rt *runtime
+	// stopping is the client that was told to stop last, until it has exited.
+	// A client may take longer to stop than it is waited for. As long as it
+	// runs, no other client is started, because two clients on one session
+	// use the same authorization key at once, and no file of the account is
+	// deleted, because the client may write the session again.
+	stopping *runtime
+	// startLater and wipeLater are what was put off because stopping did not
+	// exit in time, and is done when it has: start the account again, delete
+	// its files.
+	startLater bool
+	wipeLater  bool
 	// lastClient is the client of the latest runtime, kept for Client().
 	lastClient *telegram.Client
 	// online: the primary connection is up. authKnown: Telegram told whether
@@ -527,6 +546,9 @@ func (a *account) startLocked(interactive bool) (*runtime, error) {
 		}
 	}()
 
+	if a.previousStillRuns(interactive) {
+		return nil, errStillStopping
+	}
 	cfg, ok := a.m.netConfig()
 	if !ok {
 		a.setState(core.StateStopped, msgNoCredentials)
@@ -595,6 +617,7 @@ func (a *account) startLocked(interactive bool) (*runtime, error) {
 	a.mu.Lock()
 	before := a.state
 	a.rt, a.lastClient = rt, rt.client
+	a.startLater = false
 	a.online, a.authKnown, a.authorized, a.frozen = false, false, false, false
 	if interactive && before == core.StateAuthRequired {
 		// Stay signed out while the login runs.
@@ -617,33 +640,103 @@ func (a *account) startLocked(interactive bool) (*runtime, error) {
 	return rt, nil
 }
 
-// stopLocked stops the running client, if any, and waits for it. a.life must
-// be held.
-func (a *account) stopLocked() {
+// stopLocked stops the running client, if any, and waits for it, at most
+// stopTimeout. It reports whether no client of the account runs anymore.
+// a.life must be held.
+//
+// If it reports false, the client is left to stop on its own and the caller
+// must neither start another one nor delete the files of the account: see
+// account.stopping. A client that was waited for in vain is not waited for
+// again, so later calls report false at once until it has exited.
+func (a *account) stopLocked() bool {
 	a.mu.Lock()
-	rt := a.rt
-	a.rt = nil
+	rt, wait := a.rt, true
+	if rt != nil {
+		a.rt, a.stopping = nil, rt
+	} else {
+		rt, wait = a.stopping, false
+	}
 	a.online = false
 	if a.retry != nil {
 		a.retry.Stop()
 		a.retry = nil
 	}
 	a.mu.Unlock()
-	if rt != nil && !rt.stop() {
-		a.log.Warn("client did not stop in time")
+
+	if rt == nil {
+		return true
+	}
+	if !wait {
+		return hasExited(rt)
+	}
+	if !rt.stop(a.m.stopTimeout) {
+		a.log.Warn("client did not stop in time, it is left to stop on its own")
+		return false
+	}
+	return true
+}
+
+// hasExited reports whether the client of a runtime has stopped, without
+// waiting for it.
+func hasExited(rt *runtime) bool {
+	select {
+	case <-rt.done:
+		return true
+	default:
+		return false
 	}
 }
 
-// onExit handles a client that stopped by itself: lost authorization, a
-// fatal error, or a startup that failed.
+// previousStillRuns reports whether the client that was stopped last has not
+// exited yet, in which case no new one may be started. Unless the client is
+// wanted for a login, which fails and can be repeated, the account is then
+// started as soon as the previous client has exited: see onExit.
+func (a *account) previousStillRuns(interactive bool) bool {
+	a.mu.Lock()
+	if a.stopping == nil || hasExited(a.stopping) {
+		a.mu.Unlock()
+		return false
+	}
+	changed := false
+	if !interactive {
+		a.startLater = true
+		changed = a.state != core.StateConnecting || a.errMsg != msgStillStopping
+		a.state, a.errMsg = core.StateConnecting, msgStillStopping
+	}
+	a.mu.Unlock()
+	if changed {
+		a.notify()
+	}
+	return true
+}
+
+// onExit handles a client that has exited. One that stopped by itself is
+// accounted for: lost authorization, a fatal error, or a startup that
+// failed. For one that was stopped on purpose, what was put off until it has
+// exited is done.
 func (a *account) onExit(rt *runtime) {
 	err := rt.exitErr
 	interactive := rt.interactive.Load()
 
 	a.mu.Lock()
 	if a.rt != rt {
-		// Stopped or replaced on purpose.
+		// Stopped or replaced on purpose. If it took longer to stop than it
+		// was waited for, what was put off meanwhile is done now.
+		var start, wipe bool
+		if a.stopping == rt {
+			a.stopping = nil
+			start, wipe = a.startLater && !a.removed, a.wipeLater
+			a.startLater, a.wipeLater = false, false
+		}
 		a.mu.Unlock()
+		switch {
+		case wipe:
+			a.life.Lock()
+			a.wipeLocked()
+			a.life.Unlock()
+		case start:
+			a.restart()
+		}
 		return
 	}
 	a.rt = nil
@@ -700,7 +793,8 @@ func (a *account) retryLater() {
 	a.retry = time.AfterFunc(a.retryDelay, a.restart)
 }
 
-// restart starts a new client after a fatal error of the previous one.
+// restart starts a new client after a fatal error of the previous one, or
+// when the previous one has exited later than it was waited for.
 func (a *account) restart() {
 	if !a.m.track() {
 		return
@@ -770,30 +864,149 @@ func (a *account) adopt(rt *runtime, self *tg.User) error {
 // shutdown stops the client and closes the database. With wipe it also
 // deletes every file of the account. The account cannot be started again.
 func (a *account) shutdown(wipe bool) {
+	a.retire()
+	a.life.Lock()
+	defer a.life.Unlock()
+	a.closeLocked(wipe, a.stopLocked())
+}
+
+// remove is the shutdown of an account that the user removes. Before the
+// files are deleted it terminates the session on Telegram's side, best
+// effort: without that the session stays in the list of devices of the user.
+func (a *account) remove(ctx context.Context) {
+	info := a.Info()
+	tried := false
+	if rt := a.current(); rt != nil && info.State == core.StateReady {
+		logOut(ctx, rt)
+		tried = true
+	}
+	a.retire()
+
+	a.life.Lock()
+	defer a.life.Unlock()
+	stopped := a.stopLocked()
+	var err error
+	switch {
+	case tried:
+		// The running client logged out, or warned that it could not.
+	case info.State == core.StateAuthRequired && info.Error != msgSessionDamaged:
+		// Telegram reported the session as terminated: nothing is left of it.
+	case !stopped:
+		err = errStillStopping
+	default:
+		err = a.logOutStopped(ctx)
+	}
+	if err != nil {
+		sessionLeft(a.log, err)
+	}
+	a.closeLocked(true, stopped)
+}
+
+// retire marks the account as deleted: from now on it is not started and its
+// record is not saved anymore.
+func (a *account) retire() {
 	a.recMu.Lock()
 	a.mu.Lock()
 	a.removed = true
 	a.mu.Unlock()
 	a.recMu.Unlock()
+}
 
-	a.life.Lock()
-	defer a.life.Unlock()
-	a.stopLocked()
+// closeLocked completes a shutdown after the client was told to stop; stopped
+// tells whether it has exited. a.life must be held.
+func (a *account) closeLocked(wipe, stopped bool) {
+	// Safe also under a client that still runs: it only finds its changes
+	// not saved anymore.
 	if a.kv != nil {
 		if err := a.kv.close(); err != nil {
 			a.log.Warn("close account database", "error", err)
 		}
 		a.kv = nil
 	}
-	if wipe {
-		for _, dir := range []string{a.m.paths.AccountDir(a.id), a.m.paths.DownloadsDir(a.id)} {
-			if err := os.RemoveAll(dir); err != nil {
-				a.log.Warn("delete account data", "error", err)
-			}
-		}
+	if wipe && (stopped || !a.wipeWhenStopped()) {
+		a.wipeLocked()
 	}
 	a.feed.close()
 	a.mu.Lock()
 	a.state, a.errMsg = core.StateStopped, ""
 	a.mu.Unlock()
+}
+
+// wipeWhenStopped puts the deletion of the files off until the client that
+// is still stopping has exited: see onExit. It reports false if the client
+// has exited meanwhile. a.life must be held.
+func (a *account) wipeWhenStopped() bool {
+	a.mu.Lock()
+	later := a.stopping != nil
+	if later {
+		a.wipeLater = true
+	}
+	a.mu.Unlock()
+	if !later {
+		return false
+	}
+	a.log.Info("the files of the account are deleted as soon as its client has stopped")
+	// Should the daemon stop before the client does, the next start deletes
+	// the directory: see removeStaleAccountDirs.
+	if err := os.WriteFile(pendingMarker(a.m.paths.AccountDir(a.id)), nil, 0o600); err != nil && !errors.Is(err, os.ErrNotExist) {
+		a.log.Warn("mark account directory for deletion", "error", err)
+	}
+	return true
+}
+
+// wipeLocked deletes every file of the account. a.life must be held and no
+// client of the account may be running.
+func (a *account) wipeLocked() {
+	for _, dir := range []string{a.m.paths.AccountDir(a.id), a.m.paths.DownloadsDir(a.id)} {
+		if err := os.RemoveAll(dir); err != nil {
+			a.log.Warn("delete account data", "error", err)
+		}
+	}
+}
+
+// logOutStopped terminates the session of an account that has no running
+// client: it connects with the stored session only to log out, once and for
+// at most removeLogoutTimeout. An error means that the session may still be
+// authorized. a.life must be held and no client of the account may be
+// running.
+func (a *account) logOutStopped(ctx context.Context) error {
+	if err := a.session.usable(ctx); err != nil {
+		return err
+	}
+	test, ok := a.session.testServers(ctx)
+	if !ok {
+		// No session was saved: nothing to terminate.
+		return nil
+	}
+	cfg, ok := a.m.netConfig()
+	if !ok {
+		return core.ErrNoCredentials
+	}
+	// Only the servers the session was created on know it, whatever test_dc
+	// selects now.
+	cfg.testDC = test
+	tr, err := a.m.transportFor(cfg)
+	if err != nil {
+		return fmt.Errorf("proxy setting: %w", err)
+	}
+
+	// The removal goes on when its caller has given up, so does this.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), a.m.removeLogoutTimeout)
+	defer cancel()
+	stop := context.AfterFunc(a.m.baseCtx, cancel)
+	defer stop()
+	client := telegram.NewClient(cfg.apiID, cfg.apiHash, telegram.Options{
+		DC:             tr.dc,
+		DCList:         tr.list,
+		Resolver:       tr.resolver,
+		PublicKeys:     tr.keys,
+		SessionStorage: a.session,
+		Logger:         logslog.New(slog.New(quietHandler{Handler: a.log.Handler()})),
+		Device:         deviceConfig(a.m.version),
+		NoUpdates:      true,
+	})
+	return client.Run(ctx, func(ctx context.Context) error {
+		_, err := client.LogOut(ctx)
+		return err
+	})
 }

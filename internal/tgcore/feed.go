@@ -35,7 +35,9 @@ func newFeed(size int) *feed {
 	return &feed{buf: make([]core.Event, size), wake: make(chan struct{})}
 }
 
-// push appends an event, assigning its Seq and, if unset, its Time.
+// push appends an event, assigning its Seq. An event without a Time gets the
+// current one: that is for the events Telegram does not date, see
+// core.Event.Time.
 func (f *feed) push(e core.Event) uint64 {
 	f.mu.Lock()
 	defer f.mu.Unlock()

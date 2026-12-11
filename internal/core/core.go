@@ -29,11 +29,14 @@ type Access string
 const (
 	// AccessRead allows only tools that do not change anything.
 	AccessRead Access = "read"
-	// AccessWrite additionally allows additive changes: sending, editing own
-	// messages, marking as read, reacting, joining chats, etc.
+	// AccessWrite additionally allows changes that add or edit: sending,
+	// editing messages the account may edit, marking as read, reacting, joining
+	// chats, etc.
 	AccessWrite Access = "write"
-	// AccessFull additionally allows destructive tools: deleting messages or
-	// chats, leaving chats, banning, blocking, etc.
+	// AccessFull additionally allows what cannot be undone or gives private
+	// data away: deleting messages or chats, leaving chats, banning, blocking,
+	// etc., and the options of write tools that ask for it (unpinning every
+	// message of a chat, showing the phone number of the account).
 	AccessFull Access = "full"
 )
 
@@ -314,7 +317,8 @@ type Manager interface {
 	// LoginStatus returns the current status, or ErrNoLogin.
 	LoginStatus(accountID string) (LoginStatus, error)
 	// LoginCancel aborts the login. Data of a new account is deleted; an
-	// existing account stays, not ready.
+	// existing account stays, not ready. A login that is storing its account
+	// at that moment completes instead.
 	LoginCancel(ctx context.Context, accountID string) error
 
 	// Subscribe returns a channel of change notifications and a function that
@@ -384,13 +388,24 @@ const (
 	EventNewMessage     EventKind = "new_message"
 	EventEditedMessage  EventKind = "edited_message"
 	EventDeletedMessage EventKind = "deleted_messages"
+	// EventGap marks a hole in the feed: Telegram did not deliver what
+	// happened before this event and it could not be fetched afterwards, so
+	// new messages, edits and deletions are missing. Only the history of the
+	// chats tells what they were.
+	EventGap EventKind = "missed_updates"
 )
 
 // Event is an update received from Telegram while the daemon was running.
 type Event struct {
 	// Seq is a per-account sequence number, strictly increasing, starting at 1.
 	// It is not persisted: it restarts when the daemon restarts.
-	Seq  uint64
+	Seq uint64
+	// Time is when the event happened, as far as Telegram tells: the date of
+	// a new message, the edit date of an edited one. It is the time the
+	// daemon learned of the event where Telegram gives none: for deletions
+	// and gaps. Events are ordered by Seq, not by Time: what Telegram
+	// delivers late, after a reconnect, has an earlier Time than the events
+	// before it.
 	Time time.Time
 	Kind EventKind
 
@@ -403,6 +418,10 @@ type Event struct {
 	// bare channel ID (positive, without the -100 prefix) if the messages were
 	// deleted in a channel or supergroup; zero for private chats and basic
 	// groups, where Telegram does not tell the chat.
+	//
+	// For EventGap: ChannelID is the bare ID of the channel or supergroup
+	// whose updates are missing; zero if they are those of the private chats
+	// and basic groups, where Telegram does not tell the chat.
 	DeletedIDs []int
 	ChannelID  int64
 }

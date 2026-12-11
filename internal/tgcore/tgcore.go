@@ -37,6 +37,9 @@ const (
 	connectTimeout = 30 * time.Second
 	// logoutTimeout bounds the best-effort auth.logOut.
 	logoutTimeout = 5 * time.Second
+	// removeLogoutTimeout bounds the attempt to connect and log out when an
+	// account is removed that has no ready client.
+	removeLogoutTimeout = 10 * time.Second
 	// closeTimeout bounds the wait for goroutines in Close.
 	closeTimeout = 15 * time.Second
 	// subscriberBuffer is how many notifications a slow subscriber may
@@ -85,10 +88,16 @@ type Manager struct {
 	finishMu sync.Mutex
 
 	// Timeouts, variables for tests.
-	loginIdle      time.Duration
-	connectTimeout time.Duration
+	loginIdle           time.Duration
+	connectTimeout      time.Duration
+	stopTimeout         time.Duration
+	closeTimeout        time.Duration
+	removeLogoutTimeout time.Duration
 	// transportHook replaces buildTransport in tests.
 	transportHook func(netConfig) (transport, error)
+	// loginHook, if set, is called at the named points of a login: tests use
+	// it to make another call arrive exactly there.
+	loginHook func(point string)
 }
 
 var _ core.Manager = (*Manager)(nil)
@@ -118,17 +127,20 @@ func newManager(opts Options) (*Manager, error) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	return &Manager{
-		store:          opts.Store,
-		paths:          opts.Paths,
-		log:            log.With("component", "tgcore"),
-		version:        opts.Version,
-		baseCtx:        ctx,
-		cancel:         cancel,
-		accounts:       map[string]*account{},
-		logins:         map[string]*login{},
-		subs:           map[int]*subscriber{},
-		loginIdle:      loginIdleTimeout,
-		connectTimeout: connectTimeout,
+		store:               opts.Store,
+		paths:               opts.Paths,
+		log:                 log.With("component", "tgcore"),
+		version:             opts.Version,
+		baseCtx:             ctx,
+		cancel:              cancel,
+		accounts:            map[string]*account{},
+		logins:              map[string]*login{},
+		subs:                map[int]*subscriber{},
+		loginIdle:           loginIdleTimeout,
+		connectTimeout:      connectTimeout,
+		stopTimeout:         stopTimeout,
+		closeTimeout:        closeTimeout,
+		removeLogoutTimeout: removeLogoutTimeout,
 	}, nil
 }
 
@@ -284,7 +296,7 @@ func (m *Manager) Close() error {
 		m.wg.Wait()
 		close(done)
 	}()
-	timer := time.NewTimer(closeTimeout)
+	timer := time.NewTimer(m.closeTimeout)
 	defer timer.Stop()
 	var err error
 	select {
@@ -339,11 +351,14 @@ func (m *Manager) Reload(context.Context) error {
 			defer restarting.Done()
 			acc.life.Lock()
 			defer acc.life.Unlock()
+			// If the client does not stop in time, startLocked refuses to start
+			// another one beside it and the account starts with the new
+			// settings by itself, as soon as that client has exited.
 			acc.stopLocked()
 			_, err := acc.startLocked(false)
 			if err == nil || errors.Is(err, core.ErrNoCredentials) || errors.Is(err, errSessionDamaged) ||
 				errors.Is(err, errSessionUnreadable) || errors.Is(err, errSessionOtherServers) ||
-				errors.Is(err, core.ErrAccountNotFound) {
+				errors.Is(err, core.ErrAccountNotFound) || errors.Is(err, errStillStopping) {
 				return
 			}
 			errMu.Lock()
@@ -539,12 +554,7 @@ func (m *Manager) RemoveAccount(ctx context.Context, id string) error {
 		l.end(codeCanceled, "The account was removed.")
 	}
 
-	// Terminate the Telegram session, best effort: without it the session
-	// would stay in the list of active sessions of the user.
-	if rt := acc.current(); rt != nil && acc.Ready() == nil {
-		logOut(ctx, rt)
-	}
-	acc.shutdown(true)
+	acc.remove(ctx)
 
 	previous := m.store.DefaultAccount()
 	if err := m.store.DeleteAccount(id); err != nil && !errors.Is(err, store.ErrNotFound) {
@@ -570,8 +580,15 @@ func logOut(ctx context.Context, rt *runtime) {
 	stop := context.AfterFunc(rt.ctx, cancel)
 	defer stop()
 	if _, err := rt.client.LogOut(ctx); err != nil {
-		rt.log.Warn("log out of Telegram", "error", err)
+		sessionLeft(rt.log, err)
 	}
+}
+
+// sessionLeft reports that a session tgmcp gives up could not be terminated
+// on Telegram's side, and what follows from that for the user.
+func sessionLeft(log *slog.Logger, err error) {
+	log.Warn("the Telegram session could not be terminated: it may still be listed in "+
+		"Telegram > Settings > Devices and can be terminated there", "error", err)
 }
 
 // Subscribe implements core.Manager.

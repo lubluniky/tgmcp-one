@@ -82,8 +82,10 @@ func (rt *runtime) resolve(ctx context.Context, ref peerRef) (peers.Peer, error)
 		p, err := rt.peers.ResolvePhone(ctx, ref.phone)
 		var notFound *peers.PhoneNotFoundError
 		if errors.As(err, &notFound) {
-			return nil, fmt.Errorf("No contact has the phone number +%s. Only contacts can be found by "+
-				"phone number: use the @username or the chat ID instead.", ref.phone)
+			// The number is not repeated: it is personal data, and the text of
+			// a failed tool call is kept in the audit log.
+			return nil, errors.New("No contact has this phone number. Only contacts can be found by " +
+				"phone number: use the @username or the chat ID instead.")
 		}
 		if err != nil {
 			return nil, err

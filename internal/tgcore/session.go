@@ -17,14 +17,53 @@ import (
 type sessionFile struct {
 	path string
 	mu   sync.Mutex
+	// swept is set once the temporary files of an earlier process are gone.
+	swept bool
+	// syncHook replaces syncDir in tests.
+	syncHook func(dir string) error
 }
 
 var _ session.Storage = (*sessionFile)(nil)
+
+// sessionTempPattern names the temporary files of StoreSession, for
+// os.CreateTemp and for filepath.Match.
+const sessionTempPattern = ".session-*.tmp"
+
+// sweepLocked removes the temporary files that a process which died in the
+// middle of StoreSession left in the directory of the session: each holds an
+// auth key and nothing would ever delete it. It runs before the first use of
+// the storage and only once: StoreSession creates and removes its file under
+// f.mu, and a data directory belongs to one daemon, so any such file found
+// then is a leftover. f.mu must be held.
+func (f *sessionFile) sweepLocked() {
+	if f.swept {
+		return
+	}
+	dir := filepath.Dir(f.path)
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		// Without a directory there is nothing to remove. After another
+		// error the next call tries again.
+		f.swept = errors.Is(err, os.ErrNotExist)
+		return
+	}
+	f.swept = true
+	for _, e := range entries {
+		if match, _ := filepath.Match(sessionTempPattern, e.Name()); !match || !e.Type().IsRegular() {
+			continue
+		}
+		if err := os.Remove(filepath.Join(dir, e.Name())); err != nil && !errors.Is(err, os.ErrNotExist) {
+			// Try again on the next call: the file is a credential.
+			f.swept = false
+		}
+	}
+}
 
 // LoadSession implements session.Storage.
 func (f *sessionFile) LoadSession(context.Context) ([]byte, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.sweepLocked()
 	data, err := os.ReadFile(f.path)
 	switch {
 	case errors.Is(err, os.ErrNotExist):
@@ -42,10 +81,12 @@ func (f *sessionFile) LoadSession(context.Context) ([]byte, error) {
 func (f *sessionFile) StoreSession(_ context.Context, data []byte) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.sweepLocked()
 	if len(data) == 0 {
 		return f.removeLocked()
 	}
-	tmp, err := os.CreateTemp(filepath.Dir(f.path), ".session-*.tmp")
+	dir := filepath.Dir(f.path)
+	tmp, err := os.CreateTemp(dir, sessionTempPattern)
 	if err != nil {
 		return fmt.Errorf("write session: %w", err)
 	}
@@ -73,6 +114,16 @@ func (f *sessionFile) StoreSession(_ context.Context, data []byte) error {
 		_ = os.Remove(tmpName)
 		return fmt.Errorf("write session: %w", err)
 	}
+	// The rename is durable only once the directory is written: until then a
+	// power loss can bring back what was there before, no session or the
+	// previous one, and the account would have to sign in again. The new
+	// file is in place either way, so a failed sync is not a failure to
+	// store the session.
+	flush := syncDir
+	if f.syncHook != nil {
+		flush = f.syncHook
+	}
+	_ = flush(dir)
 	return nil
 }
 
@@ -80,6 +131,7 @@ func (f *sessionFile) StoreSession(_ context.Context, data []byte) error {
 func (f *sessionFile) remove() error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.sweepLocked()
 	return f.removeLocked()
 }
 

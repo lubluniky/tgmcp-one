@@ -21,6 +21,24 @@ import (
 // loginRPCTimeout bounds one request of a login.
 const loginRPCTimeout = time.Minute
 
+// msgLoginStillStopping ends a login that would need a new client while the
+// previous one of the account has not stopped yet.
+const msgLoginStillStopping = "The previous connection of this account to Telegram is still shutting down. " +
+	"Start the login again in a few seconds."
+
+// Points of a login that are reported to Manager.loginHook.
+const (
+	// hookAuthorized: Telegram authorized the session, and the login can
+	// still be ended.
+	hookAuthorized = "authorized"
+	// hookCommitted: the login can no longer be ended, and the account is not
+	// stored yet.
+	hookCommitted = "committed"
+	// hookEndWaits: a call that would end the login found that it is too
+	// late and waits for the login to complete.
+	hookEndWaits = "end waits"
+)
+
 // login is an interactive login of one account, driven by the web UI through
 // the Login* methods of the Manager.
 //
@@ -46,7 +64,17 @@ type login struct {
 	status core.LoginStatus
 	// over: the login is done or failed and does not change anymore.
 	over bool
-	rt   *runtime
+	// committing: Telegram authorized the session and the account is being
+	// stored. From here on the login cannot be ended from outside anymore: it
+	// completes, or fails by itself. See commit.
+	committing bool
+	// signingIn: a request was sent that makes Telegram authorize the
+	// session, and the answer may never be seen: a sign-in that is cut off, a
+	// QR code that is scanned while the login is ended. A login that is ended
+	// from outside in this state logs the session out, see dropAuthorization.
+	// finish clears it: from there on it knows what Telegram answered.
+	signingIn bool
+	rt        *runtime
 	// codeHash identifies the code that was sent (not a secret by itself).
 	codeHash string
 	// emailCode: the code was sent to the login e-mail.
@@ -183,19 +211,38 @@ func (l *login) expire() {
 }
 
 // end fails the login for good: the status moves to LoginStepFailed and the
-// client is stopped. The data of a new account is deleted; an existing
-// account stays, signed out. It is a no-op if the login is already over.
+// client is stopped, after it logged out a session that Telegram may have
+// authorized. The data of a new account is deleted; an existing account
+// stays, signed out. It is a no-op if the login is already over, and also if
+// it is storing its account at that moment: then it is too late to fail the
+// login, and end returns when it has completed.
 //
-// It waits for the client to stop, so it must not be called from a callback
-// of the client. It may be called with or without l.op.
+// It waits for a step in flight and for the client to stop, so it must not
+// be called from a callback of the client, nor from a step: see endLocked.
 func (l *login) end(code, message string) core.LoginStatus {
+	return l.fail(code, message, false)
+}
+
+// endLocked is end for the steps of the login, which hold l.op.
+func (l *login) endLocked(code, message string) core.LoginStatus {
+	return l.fail(code, message, true)
+}
+
+func (l *login) fail(code, message string, opHeld bool) core.LoginStatus {
 	l.mu.Lock()
 	if l.over {
 		st := l.status
 		l.mu.Unlock()
 		return st
 	}
-	l.over = true
+	if l.committing && !opHeld {
+		l.mu.Unlock()
+		l.hook(hookEndWaits)
+		l.op.Lock()
+		l.op.Unlock() //nolint:staticcheck // the lock is only taken to wait
+		return l.snapshot()
+	}
+	l.over, l.committing = true, false
 	l.status.Step = core.LoginStepFailed
 	l.status.Error, l.status.ErrorCode, l.status.RetryAfter = message, code, 0
 	clearCode(&l.status)
@@ -212,13 +259,45 @@ func (l *login) end(code, message string) core.LoginStatus {
 	if flow != nil {
 		flow.cancel()
 	}
+	if !opHeld {
+		// Wait for a step in flight before the client is stopped under it. The
+		// step may just have learned that Telegram authorized the session: it
+		// then finds the login over and needs the client to log out again.
+		l.op.Lock()
+		defer l.op.Unlock()
+	}
+	l.dropAuthorization()
 	l.release()
 	l.m.notify(core.NotifyLogin, l.acc.id)
 	return st
 }
 
+// dropAuthorization logs the session of a login that was ended from outside
+// out again if Telegram may have authorized it without the login knowing:
+// see login.signingIn. Otherwise the session would stay in the list of
+// devices of the user while tgmcp deletes or replaces it. Best effort. l.op
+// must be held, so that no request of the login is in flight.
+func (l *login) dropAuthorization() {
+	l.mu.Lock()
+	rt, maybe := l.rt, l.signingIn
+	l.signingIn = false
+	l.mu.Unlock()
+	// A client that has stopped cannot ask Telegram anymore.
+	if rt == nil || !maybe || rt.ctx.Err() != nil {
+		return
+	}
+	logOut(l.m.baseCtx, rt)
+}
+
+// hook reports a point of the login to the test hook, if one is set.
+func (l *login) hook(point string) {
+	if h := l.m.loginHook; h != nil {
+		h(point)
+	}
+}
+
 // release frees what a failed login holds: a new account is deleted, the
-// client of an existing account is stopped.
+// client of an existing account is stopped. l.op must be held.
 func (l *login) release() {
 	if l.isNew {
 		l.m.dropPending(l.acc)
@@ -232,8 +311,25 @@ func (l *login) release() {
 	rt := l.rt
 	l.mu.Unlock()
 	if rt != nil && l.acc.current() == rt {
+		// A client that does not stop in time is left to stop on its own. The
+		// account stays signed out, and the next login is refused until that
+		// client has exited: see connect.
 		l.acc.stopLocked()
 	}
+}
+
+// commit is the point of no return of a login that Telegram authorized: the
+// login can still be ended before it and not after it, so that either the
+// account is stored and stays, or nothing is stored. It reports false if the
+// login is over already. l.op must be held.
+func (l *login) commit() bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.over {
+		return false
+	}
+	l.committing = true
+	return true
 }
 
 // complete finishes the login successfully.
@@ -243,7 +339,7 @@ func (l *login) complete(info core.AccountInfo) {
 		l.mu.Unlock()
 		return
 	}
-	l.over = true
+	l.over, l.committing = true, false
 	l.status = core.LoginStatus{AccountID: l.acc.id, Step: core.LoginStepDone, Account: &info}
 	l.codeHash = ""
 	l.qr = nil
@@ -425,24 +521,34 @@ func (m *Manager) newAccountIDLocked() (string, error) {
 // The account and its data are left to the new login.
 func (l *login) supersede() {
 	l.mu.Lock()
-	if l.over {
+	switch {
+	case l.over:
 		l.mu.Unlock()
-		return
+	case l.committing:
+		// Too late: the login completes, and the caller finds the account
+		// signed in.
+		l.mu.Unlock()
+		l.hook(hookEndWaits)
+	default:
+		l.over = true
+		l.status.Step = core.LoginStepFailed
+		l.status.Error, l.status.ErrorCode = "The login was restarted.", codeCanceled
+		flow := l.qr
+		l.qr = nil
+		l.timer.Stop()
+		l.mu.Unlock()
+		l.cancel()
+		if flow != nil {
+			flow.cancel()
+		}
 	}
-	l.over = true
-	l.status.Step = core.LoginStepFailed
-	l.status.Error, l.status.ErrorCode = "The login was restarted.", codeCanceled
-	flow := l.qr
-	l.qr = nil
-	l.timer.Stop()
-	l.mu.Unlock()
-	l.cancel()
-	if flow != nil {
-		flow.cancel()
-	}
-	// Wait for a step in flight, so that it cannot touch the new client.
+	// Wait for a step in flight, so that it cannot touch the new client, and
+	// for a login that is being ended: that holds l.op until the client is
+	// stopped and the data of a new account is deleted.
 	l.op.Lock()
-	l.op.Unlock() //nolint:staticcheck // the lock is only taken to wait
+	defer l.op.Unlock()
+	// The new login deletes the session of this one.
+	l.dropAuthorization()
 }
 
 // connect starts a fresh client for the login and waits until it is
@@ -453,21 +559,29 @@ func (l *login) connect(ctx context.Context) core.LoginStatus {
 
 	acc := l.acc
 	acc.life.Lock()
-	acc.stopLocked()
-	// A login always starts on a new session: the old one is signed out (an
-	// existing account) or belongs to an abandoned attempt.
-	err := acc.session.remove()
-	var rt *runtime
-	if err == nil {
+	var (
+		rt  *runtime
+		err error
+	)
+	if !acc.stopLocked() {
+		// The previous client still runs: it may write the session, and a
+		// second client must not run beside it. Nothing is touched.
+		err = errStillStopping
+	} else if err = acc.session.remove(); err == nil {
+		// A login always starts on a new session: the old one is signed out
+		// (an existing account) or belongs to an abandoned attempt.
 		rt, err = acc.startLocked(true)
 	}
 	acc.life.Unlock()
 	if err != nil {
 		acc.log.Warn("start login client", "error", err)
-		if info := acc.Info(); info.State == core.StateError && info.Error != "" {
-			return l.end(codeInternal, info.Error)
+		if errors.Is(err, errStillStopping) {
+			return l.endLocked(codeTimeout, msgLoginStillStopping)
 		}
-		return l.end(codeInternal, "The login could not be started. See the tgmcp log for details.")
+		if info := acc.Info(); info.State == core.StateError && info.Error != "" {
+			return l.endLocked(codeInternal, info.Error)
+		}
+		return l.endLocked(codeInternal, "The login could not be started. See the tgmcp log for details.")
 	}
 	l.mu.Lock()
 	l.rt = rt
@@ -479,11 +593,11 @@ func (l *login) connect(ctx context.Context) core.LoginStatus {
 	select {
 	case <-rt.connected:
 	case <-rt.done:
-		return l.end(codeConnection, "Could not connect to Telegram."+hint)
+		return l.endLocked(codeConnection, "Could not connect to Telegram."+hint)
 	case <-timer.C:
-		return l.end(codeTimeout, "Could not connect to Telegram in time."+hint)
+		return l.endLocked(codeTimeout, "Could not connect to Telegram in time."+hint)
 	case <-ctx.Done():
-		return l.end(codeCanceled, "The login was canceled before Telegram was reached.")
+		return l.endLocked(codeCanceled, "The login was canceled before Telegram was reached.")
 	case <-l.ctx.Done():
 		return l.snapshot()
 	}
@@ -599,6 +713,7 @@ func (m *Manager) LoginSubmitCode(ctx context.Context, accountID, code string) (
 		l.mu.Lock()
 		req := &tg.AuthSignInRequest{PhoneNumber: l.status.Phone, PhoneCodeHash: l.codeHash}
 		email := l.emailCode
+		l.signingIn = true
 		l.mu.Unlock()
 		if email {
 			req.SetEmailVerification(&tg.EmailVerificationCode{Code: code})
@@ -647,6 +762,9 @@ func (m *Manager) LoginSubmitPassword(ctx context.Context, accountID, password s
 			l.reject(&loginFailure{code: "PASSWORD_HASH_INVALID", message: "Enter the password."})
 			return
 		}
+		l.mu.Lock()
+		l.signingIn = true
+		l.mu.Unlock()
 		rctx, done := l.rpc(ctx)
 		authorization, err := rt.auth().Password(rctx, password)
 		done()
@@ -676,6 +794,7 @@ func (m *Manager) LoginStartQR(ctx context.Context, accountID string) (core.Logi
 		flow = &qrFlow{cancel: cancel, first: make(chan struct{}), done: make(chan struct{})}
 		l.mu.Lock()
 		l.qr = flow
+		l.signingIn = true
 		l.mu.Unlock()
 		go func() {
 			defer m.wg.Done()
@@ -753,8 +872,19 @@ func (l *login) runQR(ctx context.Context, rt *runtime, flow *qrFlow) {
 }
 
 // finish completes the login after Telegram authorized the session: it
-// checks whose account it is, stores it and marks it ready.
+// checks whose account it is, stores it and marks it ready. l.op must be
+// held.
+//
+// The login may be ended at any time while this runs: canceled, timed out,
+// or replaced. The session is authorized by now, so on every way out that
+// does not keep the account it is logged out, or it would stay in the list
+// of devices of the user. Whoever ended the login waits for l.op before the
+// client is stopped, so the client is still there to do that.
 func (l *login) finish(ctx context.Context, rt *runtime, user tg.UserClass) {
+	l.mu.Lock()
+	l.signingIn = false
+	l.mu.Unlock()
+
 	self, ok := user.(*tg.User)
 	if !ok || self.ID == 0 {
 		rctx, done := l.rpc(ctx)
@@ -763,7 +893,7 @@ func (l *login) finish(ctx context.Context, rt *runtime, user tg.UserClass) {
 		if err != nil {
 			l.acc.log.Warn("load profile after login", "error", err)
 			logOut(context.WithoutCancel(ctx), rt)
-			l.end(codeInternal, "Signed in, but the profile could not be loaded. Start the login again.")
+			l.endLocked(codeInternal, "Signed in, but the profile could not be loaded. Start the login again.")
 			return
 		}
 		self = fetched
@@ -776,17 +906,25 @@ func (l *login) finish(ctx context.Context, rt *runtime, user tg.UserClass) {
 	if !l.isNew {
 		if rec := l.acc.record(); rec.UserID != 0 && rec.UserID != self.ID {
 			logOut(context.WithoutCancel(ctx), rt)
-			l.end(codeAccountMismatch, "You signed in as a different Telegram user than this account belongs to. "+
+			l.endLocked(codeAccountMismatch, "You signed in as a different Telegram user than this account belongs to. "+
 				"To use another Telegram user, remove this account and add a new one.")
 			return
 		}
 	}
 	if other := m.accountByUser(self.ID, l.acc); other != nil {
 		logOut(context.WithoutCancel(ctx), rt)
-		l.end(codeAccountExists, fmt.Sprintf("%s: it is account %q.", capitalize(core.ErrAccountExists.Error()),
+		l.endLocked(codeAccountExists, fmt.Sprintf("%s: it is account %q.", capitalize(core.ErrAccountExists.Error()),
 			other.Info().DisplayName()))
 		return
 	}
+
+	l.hook(hookAuthorized)
+	if !l.commit() {
+		// Ended in the meantime: the account is not stored.
+		logOut(context.WithoutCancel(ctx), rt)
+		return
+	}
+	l.hook(hookCommitted)
 	if err := l.acc.adopt(rt, self); err != nil {
 		l.acc.log.Warn("save account after login", "error", err)
 		logOut(context.WithoutCancel(ctx), rt)
@@ -794,7 +932,7 @@ func (l *login) finish(ctx context.Context, rt *runtime, user tg.UserClass) {
 		if errors.Is(err, core.ErrAccountLimit) {
 			message = capitalize(core.ErrAccountLimit.Error()) + "."
 		}
-		l.end(codeInternal, message)
+		l.endLocked(codeInternal, message)
 		return
 	}
 	l.complete(l.acc.Info())

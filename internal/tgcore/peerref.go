@@ -62,6 +62,12 @@ func linkPhone(s string) (string, bool) {
 
 // parsePeerRef parses a chat reference given by a human or an LLM. Errors are
 // written for the LLM: they say how to fix the reference.
+//
+// They do not repeat the reference, which the caller knows. The text of a
+// failed tool call is kept in the audit log, and a reference can be an invite
+// link, which is a credential for the chat, or a phone number, which is
+// personal data; a link or a string that could not be parsed can carry either.
+// Only a reference that is a plain number is named: it is a chat ID.
 func parsePeerRef(ref string) (peerRef, error) {
 	ref = strings.TrimSpace(ref)
 	if ref == "" {
@@ -74,12 +80,12 @@ func parsePeerRef(ref string) (peerRef, error) {
 	if strings.HasPrefix(ref, "+") {
 		phone := normalizePhone(ref)
 		if len(phone) < 5 || len(phone) > 15 || strings.Trim(ref, "+0123456789 ()-.") != "" {
-			return peerRef{}, fmt.Errorf("%q is not a valid phone number. %s", ref, refFormats)
+			return peerRef{}, errors.New(`What was passed starts with "+" but is not a valid phone number. ` + refFormats)
 		}
 		return peerRef{kind: refPhone, phone: phone}, nil
 	}
 	if id, err := strconv.ParseInt(ref, 10, 64); err == nil {
-		return idRef(id, ref)
+		return idRef(id, strconv.Quote(ref))
 	}
 	if isNumeric(ref) {
 		return peerRef{}, fmt.Errorf("%q is not a valid chat ID: the number is too large. %s", ref, refFormats)
@@ -87,7 +93,7 @@ func parsePeerRef(ref string) (peerRef, error) {
 	if looksLikeLink(ref) {
 		return parseLinkRef(ref)
 	}
-	return usernameRef(ref, ref)
+	return usernameRef(ref)
 }
 
 func isNumeric(s string) bool {
@@ -95,20 +101,22 @@ func isNumeric(s string) bool {
 	return s != "" && strings.Trim(s, "0123456789") == ""
 }
 
-func idRef(id int64, ref string) (peerRef, error) {
+// idRef checks a chat ID. what names the ID in the error: the number itself
+// in quotes, or where it was found.
+func idRef(id int64, what string) (peerRef, error) {
 	peerID := constant.TDLibPeerID(id)
 	if id == 0 || !(peerID.IsUser() || peerID.IsChat() || peerID.IsChannel()) {
 		return peerRef{}, fmt.Errorf(
-			"%q is not a valid chat ID. IDs are positive for users, negative for groups and start with -100 "+
-				"for channels and supergroups. Call list_chats or search_chats to get the ID of the chat.", ref)
+			"%s is not a valid chat ID. IDs are positive for users, negative for groups and start with -100 "+
+				"for channels and supergroups. Call list_chats or search_chats to get the ID of the chat.", what)
 	}
 	return peerRef{kind: refID, id: peerID}, nil
 }
 
-func usernameRef(name, ref string) (peerRef, error) {
+func usernameRef(name string) (peerRef, error) {
 	name = strings.ToLower(strings.TrimPrefix(name, "@"))
 	if !validUsername(name) {
-		return peerRef{}, fmt.Errorf("%q is not a valid chat reference. %s", ref, refFormats)
+		return peerRef{}, errors.New("What was passed is not a valid chat reference. " + refFormats)
 	}
 	return peerRef{kind: refUsername, username: name}, nil
 }
@@ -145,7 +153,7 @@ func looksLikeLink(ref string) bool {
 }
 
 func parseLinkRef(ref string) (peerRef, error) {
-	notChat := fmt.Errorf("The link %q does not point to a chat. %s", ref, refFormats)
+	notChat := errors.New("The link does not point to a chat. " + refFormats)
 
 	raw := ref
 	lower := strings.ToLower(ref)
@@ -164,7 +172,7 @@ func parseLinkRef(ref string) (peerRef, error) {
 		if values.Get("domain") == "" {
 			return peerRef{}, notChat
 		}
-		return usernameRef(values.Get("domain"), ref)
+		return usernameRef(values.Get("domain"))
 	case !strings.Contains(lower, "://"):
 		raw = "https://" + raw
 	}
@@ -177,7 +185,7 @@ func parseLinkRef(ref string) (peerRef, error) {
 	segments := strings.FieldsFunc(u.Path, func(r rune) bool { return r == '/' })
 	if sub, ok := strings.CutSuffix(host, ".t.me"); ok && sub != "" {
 		// https://username.t.me
-		return usernameRef(sub, ref)
+		return usernameRef(sub)
 	}
 	if !telegramHosts[host] || len(segments) == 0 {
 		return peerRef{}, notChat
@@ -189,9 +197,8 @@ func parseLinkRef(ref string) (peerRef, error) {
 	}
 	switch {
 	case strings.HasPrefix(first, "+"), strings.EqualFold(first, "joinchat"):
-		return peerRef{}, fmt.Errorf(
-			"%q is an invite link, which cannot be used as a chat reference. Join the chat first, "+
-				"then use its numeric chat ID from list_chats.", ref)
+		return peerRef{}, errors.New("This is an invite link, which cannot be used as a chat reference. " +
+			"Join the chat first, then use its numeric chat ID from list_chats.")
 	case first == "c":
 		// https://t.me/c/1234567890/42: a message in a private channel.
 		if len(segments) < 2 {
@@ -203,15 +210,15 @@ func parseLinkRef(ref string) (peerRef, error) {
 		}
 		var id constant.TDLibPeerID
 		id.Channel(bare)
-		return idRef(int64(id), ref)
+		return idRef(int64(id), "The number after /c/ in the link")
 	case first == "s":
 		// https://t.me/s/username: the web preview of a channel.
 		if len(segments) < 2 {
 			return peerRef{}, notChat
 		}
-		return usernameRef(segments[1], ref)
+		return usernameRef(segments[1])
 	case reservedLinkPaths[strings.ToLower(first)], strings.HasPrefix(first, "$"):
 		return peerRef{}, notChat
 	}
-	return usernameRef(first, ref)
+	return usernameRef(first)
 }
