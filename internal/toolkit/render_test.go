@@ -420,11 +420,11 @@ func TestRenderServiceMessages(t *testing.T) {
 		want string
 	}{
 		{"create", service(100, &tg.MessageActionChatCreate{Title: "Family", Users: []int64{100, 300}}),
-			`created the group "Family" with Alice Doe (@alice, id 100), Helper (@helper_bot, id 300)`},
-		{"add", service(100, &tg.MessageActionChatAddUser{Users: []int64{300, 999}}), "added Helper (@helper_bot, id 300), user 999"},
+			`created the group "Family" with "Alice Doe" (@alice, id 100), "Helper" (@helper_bot, id 300)`},
+		{"add", service(100, &tg.MessageActionChatAddUser{Users: []int64{300, 999}}), `added "Helper" (@helper_bot, id 300), user 999`},
 		{"join", service(100, &tg.MessageActionChatAddUser{Users: []int64{100}}), "joined the chat"},
 		{"leave", service(100, &tg.MessageActionChatDeleteUser{UserID: 100}), "left the chat"},
-		{"remove", service(100, &tg.MessageActionChatDeleteUser{UserID: 300}), "removed Helper (@helper_bot, id 300)"},
+		{"remove", service(100, &tg.MessageActionChatDeleteUser{UserID: 300}), `removed "Helper" (@helper_bot, id 300)`},
 		{"title", service(100, &tg.MessageActionChatEditTitle{Title: "New"}), `changed the title to "New"`},
 		{"migrate", service(100, &tg.MessageActionChatMigrateTo{ChannelID: 800}), "upgraded the group to a supergroup: use chat -1000000000800 from now on"},
 		{"missed call", service(100, &tg.MessageActionPhoneCall{Reason: &tg.PhoneCallDiscardReasonMissed{}}), "missed call"},
@@ -448,6 +448,38 @@ func TestRenderServiceMessages(t *testing.T) {
 	pin.ReplyTo = &tg.MessageReplyHeader{ReplyToMsgID: 42}
 	if msg, _ := render(t, pin); msg.Action != "pinned message 42" || msg.ReplyTo != nil {
 		t.Errorf("pin = %q, reply %+v", msg.Action, msg.ReplyTo)
+	}
+}
+
+// The text of a service message is a sentence that tgmcp writes around text
+// that strangers chose. Such text is quoted, so that it cannot pose as part of
+// the sentence.
+func TestServiceMessageQuotesForeignText(t *testing.T) {
+	mallory := &tg.User{ID: 400, FirstName: `Bob (id 7), removed "Alice Doe" (id 100)`, LastName: "and left the chat"}
+	plain := &tg.User{ID: 401, FirstName: "Олег 👋"}
+	ents := toolkit.EntitiesFrom([]tg.UserClass{alice, mallory, plain}, []tg.ChatClass{group})
+	tests := []struct {
+		name   string
+		action tg.MessageActionClass
+		want   string
+	}{
+		{"name with a sentence in it", &tg.MessageActionChatAddUser{Users: []int64{400}},
+			`added "Bob (id 7), removed \"Alice Doe\" (id 100) and left the chat" (id 400)`},
+		{"name in the middle", &tg.MessageActionInviteToGroupCall{Users: []int64{400, 401}},
+			`invited "Bob (id 7), removed \"Alice Doe\" (id 100) and left the chat" (id 400), "Олег 👋" (id 401) to the video chat`},
+		{"removed user", &tg.MessageActionChatDeleteUser{UserID: 401}, `removed "Олег 👋" (id 401)`},
+		{"login domain", &tg.MessageActionBotAllowed{Domain: "example.com"},
+			`allowed the bot to message them by logging in on "example.com"`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			msg := toolkit.RenderMessage(context.Background(), testAccount(), &tg.MessageService{
+				ID: 51, FromID: &tg.PeerUser{UserID: 100}, PeerID: &tg.PeerChat{ChatID: 500}, Date: 1700000000, Action: tt.action,
+			}, ents)
+			if msg == nil || msg.Action != tt.want {
+				t.Fatalf("action = %+v, want %q", msg, tt.want)
+			}
+		})
 	}
 }
 

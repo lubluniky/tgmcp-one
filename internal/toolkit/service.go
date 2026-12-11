@@ -84,7 +84,7 @@ func (r *renderer) actionText(msg *tg.MessageService) string {
 		return a.Message
 	case *tg.MessageActionBotAllowed:
 		if a.Domain != "" {
-			return "allowed the bot to message them by logging in on " + a.Domain
+			return fmt.Sprintf("allowed the bot to message them by logging in on %q", a.Domain)
 		}
 		return "allowed the bot to message them"
 	case *tg.MessageActionContactSignUp:
@@ -191,8 +191,13 @@ func durationSuffix(seconds int) string {
 	return ", " + (time.Duration(seconds) * time.Second).String()
 }
 
-// userNames lists users by name for a service message: "Bob, Carol (@carol)".
-// Users that did not come with the message are given by ID.
+// userNames lists users by name for a service message:
+// `"Bob" (id 1), "Carol" (@carol, id 2)`. Users that did not come with the
+// message are given by ID.
+//
+// A name is quoted, like every text in this file that someone else chose (a
+// title, a domain): it is put into a sentence that tgmcp writes, and a name
+// like "Bob and removed the owner" must not read as part of that sentence.
 func (r *renderer) userNames(ids []int64) string {
 	names := make([]string, 0, min(len(ids), maxActionNames))
 	for i, id := range ids {
@@ -203,9 +208,9 @@ func (r *renderer) userNames(ids []int64) string {
 		ref := RenderPeerRef(&tg.PeerUser{UserID: id}, r.ents, r.self)
 		switch {
 		case ref.Name != "" && ref.Username != "":
-			names = append(names, fmt.Sprintf("%s (@%s, id %d)", ref.Name, ref.Username, id))
+			names = append(names, fmt.Sprintf("%q (@%s, id %d)", ref.Name, ref.Username, id))
 		case ref.Name != "":
-			names = append(names, fmt.Sprintf("%s (id %d)", ref.Name, id))
+			names = append(names, fmt.Sprintf("%q (id %d)", ref.Name, id))
 		default:
 			names = append(names, fmt.Sprintf("user %d", id))
 		}

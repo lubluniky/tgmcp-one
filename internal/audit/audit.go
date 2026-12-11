@@ -36,34 +36,58 @@ type Entry struct {
 // Log is an audit log. The zero value is not usable: use New. A nil *Log is
 // valid and discards everything.
 type Log struct {
-	mu   sync.Mutex
+	mu sync.Mutex
+	// path is the file entries are appended to. It is empty for a log that
+	// has none: one that keeps entries in memory only, or a closed one.
+	path string
+	// file is nil without a path, and for as long as the file cannot be
+	// opened after a rotation.
 	file *os.File
-	ring []Entry
-	next int
-	full bool
+	// size is the size of the file, counted here so that Record does not ask
+	// the file system on every entry. limit is the size it must stay within.
+	size, limit int64
+	ring        []Entry
+	next        int
+	full        bool
 }
 
 const ringSize = 500
 
-// maxFileSize is the size after which the file is rotated to <path>.1.
+// maxFileSize is the size the file is kept within: an entry that would take
+// it past that goes to a new file, and the full one becomes <path>.1.
 const maxFileSize = 10 << 20
 
 // New opens the audit log, appending to path. An empty path keeps entries in
 // memory only.
+//
+// The file is rotated while the log is in use and not only when it is opened:
+// every call is recorded, rejected ones too, so a client that calls a cheap
+// tool in a loop would otherwise fill the disk. There is one older file,
+// <path>.1, and each rotation replaces it, so the log takes at most twice
+// maxFileSize.
 func New(path string) (*Log, error) {
-	l := &Log{ring: make([]Entry, ringSize)}
+	l := &Log{ring: make([]Entry, ringSize), limit: maxFileSize}
 	if path == "" {
 		return l, nil
 	}
-	if st, err := os.Stat(path); err == nil && st.Size() > maxFileSize {
-		_ = os.Rename(path, path+".1")
-	}
-	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
-	if err != nil {
+	l.path = path
+	if err := l.open(); err != nil {
 		return nil, err
 	}
-	l.file = f
 	return l, nil
+}
+
+// open opens the file for appending and takes its size.
+func (l *Log) open() error {
+	f, err := os.OpenFile(l.path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	l.file, l.size = f, 0
+	if st, err := f.Stat(); err == nil {
+		l.size = st.Size()
+	}
+	return nil
 }
 
 // Record adds an entry. It never fails: a write error only loses the file
@@ -85,10 +109,41 @@ func (l *Log) Record(e Entry) {
 	if l.next == 0 {
 		l.full = true
 	}
-	if l.file != nil {
-		if data, err := json.Marshal(e); err == nil {
-			_, _ = l.file.Write(append(data, '\n'))
-		}
+	if l.path == "" {
+		return
+	}
+	data, err := json.Marshal(e)
+	if err != nil {
+		return
+	}
+	data = append(data, '\n')
+	// An entry larger than the limit still goes to a file of its own rather
+	// than rotating an empty one.
+	if l.file != nil && l.size > 0 && l.size+int64(len(data)) > l.limit {
+		l.rotate()
+	}
+	if l.file == nil && l.open() != nil {
+		return
+	}
+	n, _ := l.file.Write(data)
+	l.size += int64(n)
+}
+
+// rotate moves the file to <path>.1, replacing an older one, and starts a new
+// file. The file is closed first, because Windows does not rename a file that
+// is open.
+//
+// A step that fails must not stop the log. If the file cannot be moved, it is
+// opened again and keeps growing: the entries are worth more than the limit.
+// Its size is then counted from zero, so that the next attempt comes after
+// another limit bytes and not with every entry. If no file can be opened at
+// all, Record tries again with the next entry.
+func (l *Log) rotate() {
+	_ = l.file.Close()
+	l.file = nil
+	moved := os.Rename(l.path, l.path+".1") == nil
+	if l.open() == nil && !moved {
+		l.size = 0
 	}
 }
 
@@ -121,6 +176,8 @@ func (l *Log) Close() error {
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	// Without a path Record leaves the file alone and does not open it again.
+	l.path = ""
 	if l.file == nil {
 		return nil
 	}
