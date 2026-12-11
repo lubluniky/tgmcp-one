@@ -267,19 +267,28 @@ func TestSendFilePathRules(t *testing.T) {
 		}
 	})
 
-	t.Run("downloads inside the data directory are readable", func(t *testing.T) {
+	t.Run("the downloads of the account inside the data directory are readable", func(t *testing.T) {
+		e := newDaemonEnv(t)
+		allowed(t, e, local, writeFile(t, e.downloads("main"), "photo.bin", "x"))
+		allowed(t, e, remotePrincipal, writeFile(t, e.downloads("main"), "doc.bin", "x"))
+	})
+
+	t.Run("a downloads directory that is not the one of the account is not readable", func(t *testing.T) {
+		// The account of newEnv keeps its downloads outside the data
+		// directory: nothing in the data directory is its own.
 		e := newEnv(t)
-		allowed(t, e, local, writeFile(t, filepath.Join(e.DataDir, "downloads", "main"), "photo.bin", "x"))
+		denied(t, e, local, writeFile(t, filepath.Join(e.DataDir, "downloads", "main"), "photo.bin", "x"), "data directory cannot be sent")
+		denied(t, e, local, writeFile(t, filepath.Join(e.DataDir, "downloads"), "loose.bin", "x"), "data directory cannot be sent")
 	})
 
 	t.Run("a symlink in downloads does not open the data directory", func(t *testing.T) {
-		e := newEnv(t)
+		e := newDaemonEnv(t)
 		session := writeFile(t, filepath.Join(e.DataDir, "accounts", "main"), "session.json", "auth key")
-		downloads := filepath.Join(e.DataDir, "downloads", "main")
-		require.NoError(t, os.MkdirAll(downloads, 0o700))
-		link := filepath.Join(downloads, "photo.bin")
+		require.NoError(t, os.MkdirAll(e.downloads("main"), 0o700))
+		link := filepath.Join(e.downloads("main"), "photo.bin")
 		require.NoError(t, os.Symlink(session, link))
 		denied(t, e, local, link, "data directory cannot be sent")
+		denied(t, e, remotePrincipal, link, "data directory cannot be sent")
 	})
 
 	t.Run("remote caller may send from the download directory of the account", func(t *testing.T) {
@@ -344,14 +353,25 @@ func TestUploadPolicyWithin(t *testing.T) {
 	assert.False(t, within(sep, root))
 }
 
+// openAnyFile opens a file as send_file does for a caller that may send any
+// file: there are no allowed directories and no data directory.
+func openAnyFile(file string) (*os.File, int64, error) {
+	return uploadPolicy{local: true}.open(file)
+}
+
 func TestOpenRegularRefusesSpecialFiles(t *testing.T) {
 	dir := t.TempDir()
-	_, _, err := openRegular(dir)
+	_, _, err := openAnyFile(dir)
 	require.Error(t, err)
 	assert.True(t, toolkit.IsUserError(err))
 	assert.Contains(t, err.Error(), "directory")
 
-	f, size, err := openRegular(writeFile(t, dir, "ok.bin", "12345"))
+	// The root of the file system is its own directory.
+	_, _, err = openAnyFile(filepath.VolumeName(dir) + string(filepath.Separator))
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "is a directory")
+
+	f, size, err := openAnyFile(writeFile(t, dir, "ok.bin", "12345"))
 	require.NoError(t, err)
 	defer f.Close()
 	assert.EqualValues(t, 5, size)
@@ -362,10 +382,114 @@ func TestOpenRegularRefusesSpecialFiles(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, h.Truncate(maxUploadSize+1))
 	require.NoError(t, h.Close())
-	_, _, err = openRegular(huge)
+	_, _, err = openAnyFile(huge)
 	require.Error(t, err)
 	assert.True(t, toolkit.IsUserError(err))
 	assert.Contains(t, err.Error(), "the limit is 2000 MB")
+}
+
+// TestUploadPolicyDataDirectory checks the rule for the data directory on the
+// layout of the real daemon, with the home directory of the owner allowed: an
+// allowed directory that contains the data directory opens nothing of it but
+// the downloads of the account.
+func TestUploadPolicyDataDirectory(t *testing.T) {
+	home := t.TempDir()
+	dataDir := filepath.Join(home, ".tgmcp")
+	own := filepath.Join(dataDir, "downloads", "aaaa")
+	mine := writeFile(t, own, "photo.jpg", "x")
+	nested := writeFile(t, filepath.Join(own, "album"), "photo.jpg", "x")
+	foreign := writeFile(t, filepath.Join(dataDir, "downloads", "bbbb"), "private.jpg", "x")
+	session := writeFile(t, filepath.Join(dataDir, "accounts", "bbbb"), "session.json", "auth key")
+	state := writeFile(t, dataDir, "state.json", "{}")
+	notes := writeFile(t, home, "notes.txt", "x")
+
+	// send resolves and opens a file as send_file does.
+	send := func(p uploadPolicy, file string) error {
+		resolved, err := p.resolve(file)
+		if err != nil {
+			return err
+		}
+		f, _, err := p.open(resolved)
+		if err != nil {
+			return err
+		}
+		return f.Close()
+	}
+	for name, policy := range map[string]uploadPolicy{
+		"an access token":                   {dataDir: dataDir, downloadDir: own, allowed: []string{own, home}},
+		"the stdio bridge with any file":    {dataDir: dataDir, downloadDir: own, allowed: []string{own}, local: true},
+		"the data directory itself allowed": {dataDir: dataDir, downloadDir: own, allowed: []string{own, dataDir, filepath.Dir(own)}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			assert.NoError(t, send(policy, mine))
+			assert.NoError(t, send(policy, nested))
+			for _, file := range []string{foreign, session, state, filepath.Join(filepath.Dir(foreign), "missing.jpg")} {
+				err := send(policy, file)
+				if assert.Error(t, err, file) {
+					assert.True(t, toolkit.IsUserError(err))
+					assert.Contains(t, err.Error(), "data directory cannot be sent", file)
+					assert.Contains(t, err.Error(), own, "the error names the directory that is readable")
+				}
+			}
+		})
+	}
+	assert.NoError(t, send(uploadPolicy{dataDir: dataDir, downloadDir: own, allowed: []string{own, home}}, notes))
+
+	// A download directory that is the data directory, or contains it, would
+	// exempt all of it: it exempts nothing.
+	for _, downloads := range []string{dataDir, home} {
+		policy := uploadPolicy{dataDir: dataDir, downloadDir: downloads, allowed: []string{downloads}}
+		for _, file := range []string{session, mine} {
+			err := send(policy, file)
+			if assert.Error(t, err, "download directory %s, file %s", downloads, file) {
+				assert.Contains(t, err.Error(), "data directory cannot be sent")
+			}
+		}
+	}
+}
+
+// TestDataDirHolds checks the comparison of an open directory with the
+// directories of the data directory, which decides about the file that is
+// really read.
+func TestDataDirHolds(t *testing.T) {
+	home := t.TempDir()
+	dataDir := filepath.Join(home, ".tgmcp")
+	own := filepath.Join(dataDir, "downloads", "aaaa")
+	outside := filepath.Join(home, "documents")
+	want := map[string]bool{
+		dataDir:                                           true,
+		filepath.Join(dataDir, "accounts"):                true,
+		filepath.Join(dataDir, "accounts", "bb"):          true,
+		filepath.Join(dataDir, "downloads"):               true,
+		filepath.Join(dataDir, "downloads", "bb", "deep"): true,
+		own:                         false,
+		filepath.Join(own, "album"): false,
+		home:                        false,
+		outside:                     false,
+	}
+	for dir := range want {
+		require.NoError(t, os.MkdirAll(dir, 0o700))
+	}
+	// A link to a directory is not a directory of the data directory.
+	require.NoError(t, os.Symlink(outside, filepath.Join(dataDir, "link")))
+
+	policy := uploadPolicy{dataDir: dataDir, downloadDir: own}
+	for dir, held := range want {
+		info, err := os.Stat(dir)
+		require.NoError(t, err)
+		got, err := policy.dataDirHolds(info)
+		require.NoError(t, err)
+		assert.Equal(t, held, got, dir)
+	}
+
+	// Without a data directory there is nothing to protect.
+	info, err := os.Stat(dataDir)
+	require.NoError(t, err)
+	for _, policy := range []uploadPolicy{{}, {dataDir: filepath.Join(home, "missing")}} {
+		got, err := policy.dataDirHolds(info)
+		require.NoError(t, err)
+		assert.False(t, got)
+	}
 }
 
 // Telegram takes at most 4000 parts of 512 KB from a non-Premium account

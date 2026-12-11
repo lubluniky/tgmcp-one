@@ -93,6 +93,35 @@ func TestIrreversibleToolsSayIt(t *testing.T) {
 	}
 }
 
+// TestOptionsThatNeedFullAccessSayIt checks that the model is told before it
+// calls: a caller with write access sees these tools, and the options that
+// are refused to it are named in the description of the tool and of the
+// argument.
+func TestOptionsThatNeedFullAccessSayIt(t *testing.T) {
+	e := newEnv(t)
+	options := map[string]string{"unpin_message": "all", "add_contact": "share_phone"}
+	seen := 0
+	for _, tool := range e.ToolDefinitions(writePrincipal) {
+		option, ok := options[tool.Name]
+		if !ok {
+			continue
+		}
+		seen++
+		assert.Containsf(t, tool.Description, option, "%s: the description must name the option", tool.Name)
+		assert.Containsf(t, tool.Description, "full access", "%s: the description must say what the option needs", tool.Name)
+		raw, err := json.Marshal(tool.InputSchema)
+		require.NoError(t, err)
+		var in struct {
+			Properties map[string]struct {
+				Description string `json:"description"`
+			} `json:"properties"`
+		}
+		require.NoError(t, json.Unmarshal(raw, &in))
+		assert.Containsf(t, in.Properties[option].Description, "full access", "%s: argument %q must say what it needs", tool.Name, option)
+	}
+	assert.Equal(t, len(options), seen, "a caller with write access sees both tools")
+}
+
 // TestReadOnlyAccountRejectsEveryTool checks that every tool resolves the
 // account first: on a read-only account nothing reaches Telegram.
 func TestReadOnlyAccountRejectsEveryTool(t *testing.T) {

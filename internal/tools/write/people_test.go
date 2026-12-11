@@ -26,6 +26,31 @@ func TestAddContact(t *testing.T) {
 		assert.EqualValues(t, userID, number(t, out, "user", "id"))
 	})
 
+	// Showing the phone number of the owner to somebody is what a message
+	// from a stranger would ask for: it needs full access, although
+	// add_contact is a write tool.
+	t.Run("share_phone needs full access", func(t *testing.T) {
+		e := newEnv(t)
+		// Nothing is scripted: the refusal must not reach Telegram.
+		e.CallAs(writePrincipal, "add_contact", map[string]any{"user": "@alice", "first_name": "Alice", "share_phone": true}).
+			RequireError("needs full access", "has write access", "Nothing was changed", "Tell the user")
+
+		expect(e, &tg.Updates{}, func(req *tg.ContactsAddContactRequest) {
+			assert.True(t, req.AddPhonePrivacyException)
+		})
+		e.callAs(remotePrincipal, "add_contact", args{"user": "@alice", "first_name": "Alice", "share_phone": true})
+	})
+
+	t.Run("a contact is saved with write access", func(t *testing.T) {
+		e := newEnv(t)
+		expect(e, &tg.Updates{}, func(req *tg.ContactsAddContactRequest) {
+			assert.Equal(t, userInput, req.ID)
+			assert.False(t, req.AddPhonePrivacyException)
+		})
+		out := e.callAs(writePrincipal, "add_contact", args{"user": "@alice", "first_name": "Alice"})
+		assert.Equal(t, "contact saved", out["status"])
+	})
+
 	t.Run("by phone number", func(t *testing.T) {
 		e := newEnv(t)
 		found := &tg.ContactsImportedContacts{

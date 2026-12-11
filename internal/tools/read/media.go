@@ -10,7 +10,9 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -75,17 +77,48 @@ type downloadMediaOut struct {
 // errTooLarge stops a download that exceeds maxDownloadBytes.
 var errTooLarge = errors.New("file exceeds the download size limit")
 
-// checkDownloadQuota refuses a download that would make the download directory
-// hold more than limit bytes. The file that the download replaces (the same
+// pendingDownload is a download that the quota has let through and that has
+// not ended yet: room that is taken although the disk does not show it.
+type pendingDownload struct {
+	name string
+	size int64
+}
+
+// pendingDownloads are the downloads in progress, by download directory.
+// pendingMu guards them, and the reading of a directory together with them.
+var (
+	pendingMu        sync.Mutex
+	pendingDownloads = map[string][]*pendingDownload{}
+)
+
+// reserveDownload refuses a download that would make the download directory
+// hold more than limit bytes; otherwise it reserves the size of the download
+// there until release is called, which must happen when the download ends,
+// whether it succeeded or not.
+//
+// The check and the reservation are one step. Calls that start together
+// would otherwise all be let through, each of them seeing a directory the
+// others have not written to yet.
+//
+// A download in progress counts with the size Telegram announced, not with
+// what it has written so far. The file that a download replaces (the same
 // message downloaded before) and its unfinished copy do not count.
-func checkDownloadQuota(dir, name string, size, limit int64) error {
+func reserveDownload(dir, name string, size, limit int64) (release func(), err error) {
+	pendingMu.Lock()
+	defer pendingMu.Unlock()
 	entries, err := os.ReadDir(dir)
 	if err != nil {
-		return fmt.Errorf("read the download directory: %w", err)
+		return nil, fmt.Errorf("read the download directory: %w", err)
 	}
-	var used int64
+	size = max(size, 0)
+	replaced := map[string]bool{name: true, name + ".part": true}
+	var used, reserved int64
+	for _, pending := range pendingDownloads[dir] {
+		replaced[pending.name], replaced[pending.name+".part"] = true, true
+		reserved += pending.size
+	}
 	for _, entry := range entries {
-		if entry.Name() == name || entry.Name() == name+".part" {
+		if replaced[entry.Name()] {
 			continue
 		}
 		// Only regular files are counted: download_media creates nothing else.
@@ -93,12 +126,27 @@ func checkDownloadQuota(dir, name string, size, limit int64) error {
 			used += info.Size()
 		}
 	}
-	if used+size > limit {
-		return toolkit.UserError("the download folder of this account holds %s and its limit is %s, so this file of %s was not downloaded. "+
+	if used+reserved+size > limit {
+		holds := formatBytes(used)
+		if reserved > 0 {
+			holds += " and downloads in progress will add " + formatBytes(reserved)
+		}
+		return nil, toolkit.UserError("the download folder of this account holds %s; its limit is %s, so this file of %s was not downloaded. "+
 			"Tell the user: the owner of tgmcp has to delete files from %s to free space. Do not retry.",
-			formatBytes(used), formatBytes(limit), formatBytes(size), dir)
+			holds, formatBytes(limit), formatBytes(size), dir)
 	}
-	return nil
+	pending := &pendingDownload{name: name, size: size}
+	pendingDownloads[dir] = append(pendingDownloads[dir], pending)
+	return func() {
+		pendingMu.Lock()
+		defer pendingMu.Unlock()
+		left := slices.DeleteFunc(pendingDownloads[dir], func(p *pendingDownload) bool { return p == pending })
+		if len(left) == 0 {
+			delete(pendingDownloads, dir)
+			return
+		}
+		pendingDownloads[dir] = left
+	}, nil
 }
 
 func downloadMedia(ctx context.Context, c *toolkit.Call, in downloadMediaIn) (downloadMediaOut, error) {
@@ -158,9 +206,13 @@ func downloadMedia(ctx context.Context, c *toolkit.Call, in downloadMediaIn) (do
 
 	name := savedFileName(chatID, in.MessageID, file)
 	partial := name + ".part"
-	if err := checkDownloadQuota(dir, name, file.Size, maxDownloadDirBytes); err != nil {
+	release, err := reserveDownload(dir, name, file.Size, maxDownloadDirBytes)
+	if err != nil {
 		return downloadMediaOut{}, err
 	}
+	// Held until the call returns: by then the file is in the directory and
+	// counted there, or the download has failed and left nothing.
+	defer release()
 	size, err := saveFile(root, partial, func(w io.Writer) error {
 		build := downloader.NewDownloader().WithAllowCDN(false).Download(acc.API(), file.Location)
 		_, err := build.WithSize(file.Size).Stream(ctx, w)

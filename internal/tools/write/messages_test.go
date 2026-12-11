@@ -517,6 +517,29 @@ func TestPinMessage(t *testing.T) {
 		assert.Equal(t, "all messages unpinned", out["status"])
 	})
 
+	// Unpinning everything cannot be undone: it is held to the level of the
+	// destructive tools, although unpin_message is a write tool.
+	t.Run("unpin all needs full access", func(t *testing.T) {
+		e := newEnv(t)
+		// Nothing is scripted: the refusal must not reach Telegram.
+		e.CallAs(writePrincipal, "unpin_message", map[string]any{"chat": superRef, "all": true}).
+			RequireError("needs full access", "has write access", "Nothing was unpinned", "Tell the user")
+
+		expect(e, &tg.MessagesAffectedHistory{}, func(*tg.MessagesUnpinAllMessagesRequest) {})
+		out := e.callAs(remotePrincipal, "unpin_message", args{"chat": superRef, "all": true})
+		assert.Equal(t, "all messages unpinned", out["status"])
+	})
+
+	t.Run("unpin one works with write access", func(t *testing.T) {
+		e := newEnv(t)
+		expect(e, &tg.Updates{}, func(req *tg.MessagesUpdatePinnedMessageRequest) {
+			assert.Equal(t, 8, req.ID)
+			assert.True(t, req.Unpin)
+		})
+		out := e.callAs(writePrincipal, "unpin_message", args{"chat": groupRef, "message_id": 8})
+		assert.Equal(t, "message 8 unpinned", out["status"])
+	})
+
 	t.Run("unpin needs a message or all", func(t *testing.T) {
 		e := newEnv(t)
 		e.callErr("unpin_message", args{"chat": superRef}, "either message_id")

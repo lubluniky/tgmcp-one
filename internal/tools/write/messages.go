@@ -80,7 +80,8 @@ func registerMessageTools(r *toolkit.Registry) {
 		Name:  "unpin_message",
 		Title: "Unpin message",
 		Description: "Unpin one pinned message of a chat, or all pinned messages at once (all=true). " +
-			"The messages themselves are not deleted.",
+			"The messages themselves are not deleted. Unpinning all of them cannot be undone, so all=true needs an access token " +
+			"with full access and is refused with write access; one message can be unpinned with write access.",
 		Class:      core.ClassWrite,
 		Idempotent: true,
 	}, unpinMessage)
@@ -462,7 +463,7 @@ type unpinMessageIn struct {
 	toolkit.AccountArg
 	Chat      string `json:"chat" jsonschema:"Chat of the message: a chat ID from list_chats, an @username, a t.me link, a phone number of a contact, or \"me\"."`
 	MessageID int    `json:"message_id,omitempty" jsonschema:"ID of the pinned message to unpin. Pass either message_id or all."`
-	All       bool   `json:"all,omitempty" jsonschema:"Unpin every pinned message of the chat."`
+	All       bool   `json:"all,omitempty" jsonschema:"Unpin every pinned message of the chat. This cannot be undone and needs full access: with write access the call is refused."`
 }
 
 func unpinMessage(ctx context.Context, c *toolkit.Call, in unpinMessageIn) (chatResult, error) {
@@ -474,6 +475,13 @@ func unpinMessage(ctx context.Context, c *toolkit.Call, in unpinMessageIn) (chat
 		return chatResult{}, toolkit.UserError("pass either message_id (to unpin one message) or all=true (to unpin every pinned message), not both.")
 	}
 	if in.All {
+		// One unpinned message can be pinned again; which messages were pinned
+		// is lost once all of them are unpinned.
+		if !hasFullAccess(c) {
+			return chatResult{}, toolkit.UserError("unpin_message with all=true needs full access, because unpinning every message at once cannot be undone; "+
+				"this access token has %s access. Nothing was unpinned. Tell the user: they can unpin all messages in a Telegram app, "+
+				"or give this client an access token with full access. One message can still be unpinned with message_id.", c.Principal.Access)
+		}
 		if err := readAll(ctx, func(ctx context.Context) (*tg.MessagesAffectedHistory, error) {
 			return acc.API().MessagesUnpinAllMessages(ctx, &tg.MessagesUnpinAllMessagesRequest{Peer: peer.InputPeer()})
 		}); err != nil {

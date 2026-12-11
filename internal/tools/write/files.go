@@ -3,6 +3,7 @@ package writetools
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io/fs"
 	"mime"
 	"net/url"
@@ -10,6 +11,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -35,9 +37,6 @@ const (
 	maxPhotoSize = 10 << 20
 	// maxURLLength bounds the url argument.
 	maxURLLength = 2048
-	// downloadsDirName is the subtree of the data directory that holds
-	// downloaded media: the only part of it files may be sent from.
-	downloadsDirName = "downloads"
 )
 
 // Values of the "type" argument of send_file.
@@ -59,7 +58,8 @@ func registerFileTools(r *toolkit.Registry) {
 			"or as \"url\" — a public http(s) link that Telegram's servers fetch themselves (tgmcp does not download it; " +
 			"Telegram accepts about 5 MB for photos and 20 MB for other files this way). Pass exactly one of them. " +
 			"Local files can only be sent from the account's download directory (where download_media saves) and from the " +
-			"directories the owner of tgmcp allowed; the tgmcp data directory itself is never readable. Files up to 2 GB (photos up to 10 MB). " +
+			"directories the owner of tgmcp allowed; the rest of the tgmcp data directory is never readable, the downloads of " +
+			"another account included. Files up to 2 GB (photos up to 10 MB). " +
 			"Every call sends a new message: never repeat a call that succeeded. Returns the sent message.",
 		Class:   core.ClassWrite,
 		Timeout: sendFileTimeout,
@@ -168,16 +168,21 @@ func externalMedia(raw, kind string) (tg.InputMediaClass, error) {
 // uploadedMedia checks that the caller may send the file, uploads it to
 // Telegram and builds the media of the message.
 func uploadedMedia(ctx context.Context, c *toolkit.Call, acc core.Account, file, kind string) (tg.InputMediaClass, error) {
+	downloads := acc.DownloadDir()
 	policy := uploadPolicy{
-		local:   c.IsLocal() && os.Getenv(config.EnvStdioAnyFile) == "1",
-		dataDir: c.DataDir(),
-		allowed: append([]string{acc.DownloadDir()}, uploadDirsFromEnv()...),
+		local:       c.IsLocal() && os.Getenv(config.EnvStdioAnyFile) == "1",
+		dataDir:     c.DataDir(),
+		downloadDir: downloads,
+		allowed:     append([]string{downloads}, uploadDirsFromEnv()...),
 	}
 	resolved, err := policy.resolve(file)
 	if err != nil {
 		return nil, err
 	}
-	f, size, err := openRegular(resolved)
+	if uploadChecked != nil {
+		uploadChecked(resolved)
+	}
+	f, size, err := policy.open(resolved)
 	if err != nil {
 		return nil, err
 	}
@@ -273,18 +278,34 @@ func uploadDirsFromEnv() []string {
 // lift that for the stdio bridge with TGMCP_STDIO_ANY_FILE=1.
 //
 // The tgmcp data directory holds the Telegram sessions: a session file sent to
-// a chat is an account takeover. It is refused for every caller, whatever is
-// allowed, and checked by directory identity; its downloads subtree is the
-// only part of it anybody may read.
+// a chat is an account takeover. It also holds what every account downloaded,
+// and an access token limited to one account must not read the downloads of
+// another. So the only part of the data directory anybody may send from is the
+// download directory of the account the call acts on. The rest is refused for
+// every caller, whatever is allowed: a directory of TGMCP_UPLOAD_DIRS that
+// contains the data directory does not open it, and neither does
+// TGMCP_STDIO_ANY_FILE=1. It is checked by directory identity.
+//
+// resolve applies these rules to the path the caller gave, open to the file
+// that is read in the end.
 type uploadPolicy struct {
 	// local is true for the stdio bridge when the owner lifted its confinement
 	// to the allowed directories.
 	local bool
 	// dataDir is the tgmcp data directory; empty disables the check.
 	dataDir string
-	// allowed are the directories files may be sent from.
+	// downloadDir is the download directory of the account the call acts on:
+	// the part of the data directory that is not protected.
+	downloadDir string
+	// allowed are the directories files may be sent from; downloadDir is one
+	// of them.
 	allowed []string
 }
+
+// uploadChecked is called in tests between the check of a path and the open
+// of the file: the moment at which another user of the machine could change
+// what the path leads to. It is nil outside of tests.
+var uploadChecked func(resolved string)
 
 // resolve checks a path given by the caller and returns the real path of the
 // file (symlinks resolved), or a UserError that tells what is allowed.
@@ -294,11 +315,15 @@ func (p uploadPolicy) resolve(file string) (string, error) {
 	}
 	file = filepath.Clean(file)
 
-	// Refuse by the path alone before looking at the file system, so that the
-	// answer does not reveal which files exist outside the allowed
-	// directories.
+	// Refuse by the path alone before looking at the file, so that the answer
+	// does not reveal which files exist outside the allowed directories or in
+	// the data directory, where the names of the files of another account say
+	// which chats it downloaded from.
 	if !p.local && !withinAny(file, p.allowed) && !withinAny(file, p.resolvedAllowed()) {
 		return "", p.denied()
+	}
+	if p.inDataDir(file) {
+		return "", p.protected()
 	}
 
 	resolved, err := filepath.EvalSymlinks(file)
@@ -309,40 +334,101 @@ func (p uploadPolicy) resolve(file string) (string, error) {
 		return "", toolkit.UserError("cannot access the file %s: %v", file, pathErrorReason(err))
 	}
 
+	// The symlinks are resolved now: a link that points into the data
+	// directory, or from an allowed directory out of it, is refused here.
 	if p.inDataDir(resolved) {
-		return "", toolkit.UserError("files of the tgmcp data directory cannot be sent: it holds the Telegram sessions and settings. " +
-			"Only its downloads directory is readable.")
+		return "", p.protected()
 	}
-	// The symlinks are resolved now: a link inside an allowed directory that
-	// points outside of it is refused here.
 	if !p.local && !withinAny(resolved, p.resolvedAllowed()) {
 		return "", p.denied()
 	}
 	return resolved, nil
 }
 
-// inDataDir reports whether a resolved file is in the protected part of the
-// data directory: anywhere in it except its downloads subtree.
+// inDataDir reports whether a file is in the protected part of the data
+// directory: anywhere in it except the download directory of the account. The
+// file does not have to exist.
 //
 // This check fails open if it misses, so it does not trust the spelling of
 // the path: a case-insensitive file system or another mount point of the same
 // volume (/System/Volumes/Data on macOS) gives one directory several names
 // that no symlink resolution unifies. Directories are compared by identity,
 // walking up from the file.
-func (p uploadPolicy) inDataDir(resolved string) bool {
+func (p uploadPolicy) inDataDir(file string) bool {
 	if p.dataDir == "" {
 		return false
 	}
 	dataDir := resolveDir(p.dataDir)
-	inside := within(resolved, dataDir)
+	inside := within(file, dataDir)
 	if info, err := os.Stat(dataDir); err == nil {
-		inside = inside || below(resolved, info)
+		inside = inside || below(file, info)
 	}
 	if !inside {
 		return false
 	}
-	downloads, err := os.Stat(filepath.Join(dataDir, downloadsDirName))
-	return err != nil || !downloads.IsDir() || !below(resolved, downloads)
+	own, ok := p.ownDownloads(dataDir)
+	return !ok || !below(file, own)
+}
+
+// ownDownloads returns the identity of the download directory of the account,
+// the one part of the data directory files may be sent from. It reports false
+// if there is none to exempt: a download directory that is the data directory
+// itself, or contains it, would exempt all of it. dataDir is the data
+// directory with its symlinks resolved.
+func (p uploadPolicy) ownDownloads(dataDir string) (fs.FileInfo, bool) {
+	if p.downloadDir == "" {
+		return nil, false
+	}
+	own, err := os.Stat(p.downloadDir)
+	if err != nil || !own.IsDir() || below(dataDir, own) {
+		return nil, false
+	}
+	return own, true
+}
+
+// dataDirHolds reports whether dir, an open directory, is one of the
+// directories of the protected part of the data directory.
+//
+// An open directory cannot be asked where it is. It is compared by identity
+// with every directory of the data directory instead, found by walking it by
+// name: nobody but the owner can write to the data directory, so this walk
+// cannot be sent elsewhere.
+func (p uploadPolicy) dataDirHolds(dir fs.FileInfo) (bool, error) {
+	if p.dataDir == "" {
+		return false, nil
+	}
+	dataDir := resolveDir(p.dataDir)
+	own, exempt := p.ownDownloads(dataDir)
+	if exempt && os.SameFile(dir, own) {
+		// The usual case, a file saved by download_media: no need to walk.
+		return false, nil
+	}
+	held := false
+	err := filepath.WalkDir(dataDir, func(_ string, entry fs.DirEntry, err error) error {
+		switch {
+		case errors.Is(err, fs.ErrNotExist):
+			// Removed since it was listed (or there is no data directory).
+			return nil
+		case err != nil:
+			return err
+		case !entry.IsDir():
+			return nil
+		}
+		info, err := entry.Info()
+		switch {
+		case errors.Is(err, fs.ErrNotExist):
+			return nil
+		case err != nil:
+			return err
+		case exempt && os.SameFile(info, own):
+			return fs.SkipDir
+		case os.SameFile(info, dir):
+			held = true
+			return fs.SkipAll
+		}
+		return nil
+	})
+	return held, err
 }
 
 // below reports whether file is the directory dir or is located under it,
@@ -359,6 +445,15 @@ func below(file string, dir fs.FileInfo) bool {
 		}
 		current = parent
 	}
+}
+
+// protected is the error for a file of the protected part of the data
+// directory.
+func (p uploadPolicy) protected() error {
+	return toolkit.UserError("files of the tgmcp data directory cannot be sent: it holds the Telegram sessions and settings. "+
+		"The only part of it that files can be sent from is the download directory of the account this call uses (%s); "+
+		"what another account downloaded is not readable either. Do not try other paths: tell the user what is needed.",
+		p.downloadDir)
 }
 
 // denied is the error for a file outside the allowed directories.
@@ -420,19 +515,98 @@ func pathErrorReason(err error) error {
 	return err
 }
 
-// openRegular opens a file for upload and returns it with its size. The file
-// must be a regular, non-empty file of at most maxUploadSize bytes. The type
-// is checked before opening (opening a FIFO would block) and again on the
-// open handle, which is what gets uploaded.
-func openRegular(file string) (*os.File, int64, error) {
-	before, err := os.Lstat(file)
+// open opens the file at a path that resolve approved and returns it with its
+// size; openRegular says what the file must be.
+//
+// A path that was checked and the same path opened later are two walks
+// through the file system. Somebody who can write to a directory on the way
+// (another user of the machine, in a shared upload directory) can put a
+// symbolic link in its place in between, and the second walk ends at a file
+// the check never saw. Resolving the path once more after the open and
+// comparing does not close that: it is one more walk that can be led astray.
+//
+// So the file is not opened by its full name. Its directory is opened first
+// and the file is opened inside that handle, which no rename can redirect.
+// The rules are then proved for the handle:
+//
+//   - Inside an allowed directory: the directory is reached through an
+//     os.Root of the allowed directory, which the operating system does not
+//     let a name leave, whatever links appear on the way.
+//   - Outside the protected part of the data directory: os.Root cannot show
+//     that. A link to a session file stays inside an allowed directory that
+//     contains the data directory, and with TGMCP_STDIO_ANY_FILE=1 there is
+//     no allowed directory at all. The open directory is compared with the
+//     directories of the data directory instead, see dataDirHolds.
+func (p uploadPolicy) open(resolved string) (*os.File, int64, error) {
+	root, name, err := p.openRoot(resolved)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer func() { _ = root.Close() }()
+	dir := root
+	if sub := filepath.Dir(name); sub != "." {
+		if dir, err = root.OpenRoot(sub); err != nil {
+			return nil, 0, toolkit.UserError("cannot open the file %s inside the allowed directory %s: %v",
+				resolved, root.Name(), pathErrorReason(err))
+		}
+		defer func() { _ = dir.Close() }()
+	}
+	info, err := dir.Stat(".")
+	if err != nil {
+		return nil, 0, toolkit.UserError("cannot open the file %s: %v", resolved, pathErrorReason(err))
+	}
+	held, err := p.dataDirHolds(info)
+	if err != nil {
+		return nil, 0, fmt.Errorf("compare the directory of the file with the data directory: %w", err)
+	}
+	if held {
+		return nil, 0, p.protected()
+	}
+	return openRegular(dir, filepath.Base(name), resolved)
+}
+
+// openRoot opens the directory the walk to an approved file starts from, and
+// returns it with the name of the file in it: the allowed directory that
+// holds the file, or, for a caller that is not confined to the allowed
+// directories, the directory of the file.
+func (p uploadPolicy) openRoot(resolved string) (*os.Root, string, error) {
+	start, name := filepath.Dir(resolved), filepath.Base(resolved)
+	if start == resolved {
+		// The root of a file system is its own directory.
+		name = "."
+	}
+	if !p.local {
+		dirs := p.resolvedAllowed()
+		i := slices.IndexFunc(dirs, func(dir string) bool { return within(resolved, dir) })
+		if i < 0 {
+			return nil, "", p.denied()
+		}
+		// within has shown that this relative path exists and stays inside.
+		start = dirs[i]
+		name, _ = filepath.Rel(start, resolved)
+	}
+	root, err := os.OpenRoot(start)
+	if err != nil {
+		return nil, "", toolkit.UserError("cannot open the file %s: %v", resolved, pathErrorReason(err))
+	}
+	return root, name, nil
+}
+
+// openRegular opens the file name of an open directory for upload and returns
+// it with its size; file is its path, for error messages. It must be a
+// regular, non-empty file of at most maxUploadSize bytes. The type is checked
+// before opening (opening a FIFO would block) and again on the open handle,
+// which is what gets uploaded: it must be the file that was checked, not the
+// target of a link put in its place since.
+func openRegular(dir *os.Root, name, file string) (*os.File, int64, error) {
+	before, err := dir.Lstat(name)
 	if err != nil {
 		return nil, 0, toolkit.UserError("cannot access the file %s: %v", file, pathErrorReason(err))
 	}
 	if !before.Mode().IsRegular() {
 		return nil, 0, notRegular(file, before)
 	}
-	f, err := os.Open(file)
+	f, err := dir.Open(name)
 	if err != nil {
 		return nil, 0, toolkit.UserError("cannot open the file %s: %v", file, pathErrorReason(err))
 	}

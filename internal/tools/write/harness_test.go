@@ -2,6 +2,8 @@ package writetools
 
 import (
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -81,6 +83,56 @@ func newEnv(t *testing.T) *env {
 		},
 	)
 	return e
+}
+
+// writePrincipal is a token with write access: it sees the write tools and
+// not the destructive ones.
+var writePrincipal = toolkit.Principal{TokenID: "tok2", Name: "writer", Access: core.AccessWrite}
+
+// newDaemonEnv is newEnv with the directory layout of the real daemon: the
+// download directory of an account is downloads/<id> in the data directory.
+// The fake accounts of newEnv keep their downloads in a temporary directory
+// of their own, outside the data directory.
+func newDaemonEnv(t *testing.T) *env {
+	t.Helper()
+	e := newEnv(t)
+	e.Registry = toolkit.NewRegistry(toolkit.Deps{
+		Manager: placedManager{Manager: e.Manager, downloads: filepath.Join(e.DataDir, "downloads")},
+		Audit:   e.Audit,
+		DataDir: e.DataDir,
+	})
+	Register(e.Registry)
+	return e
+}
+
+// downloads is the download directory of an account of newDaemonEnv.
+func (e *env) downloads(account string) string {
+	return filepath.Join(e.DataDir, "downloads", account)
+}
+
+// placedManager hands out the accounts of a manager with their download
+// directories moved below one directory, by account ID.
+type placedManager struct {
+	core.Manager
+	downloads string
+}
+
+func (m placedManager) Account(ref string) (core.Account, error) {
+	acc, err := m.Manager.Account(ref)
+	if err != nil {
+		return nil, err
+	}
+	return placedAccount{Account: acc, dir: filepath.Join(m.downloads, acc.ID())}, nil
+}
+
+type placedAccount struct {
+	core.Account
+	dir string
+}
+
+func (a placedAccount) DownloadDir() string {
+	_ = os.MkdirAll(a.dir, 0o700)
+	return a.dir
 }
 
 // args is the argument object of a tool call.

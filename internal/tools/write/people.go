@@ -25,7 +25,9 @@ func registerPeopleTools(r *toolkit.Registry) {
 		Description: "Add a person to the contact list of the account, or rename an existing contact. " +
 			"Identify the person either by \"user\" (a user ID or @username the account has seen) or by \"phone\" (a phone number in international format, " +
 			"for a person who is not known yet — it only works if that number is registered in Telegram and can be found by phone). " +
-			"The name is stored only in the address book of the account. Returns the contact.",
+			"The name is stored only in the address book of the account. " +
+			"share_phone=true also shows the phone number of the account to that person: it needs an access token with full access " +
+			"(with write access the call is refused), and is to be used only when the user asked for exactly that. Returns the contact.",
 		Class:      core.ClassWrite,
 		Idempotent: true,
 	}, addContact)
@@ -72,7 +74,7 @@ type addContactIn struct {
 	Phone      string `json:"phone,omitempty" jsonschema:"Phone number in international format, e.g. +15551234567. Alone it looks the person up by phone; together with user it is stored in the contact."`
 	FirstName  string `json:"first_name" jsonschema:"First name to save the contact under, at most 64 characters."`
 	LastName   string `json:"last_name,omitempty" jsonschema:"Last name to save the contact under, at most 64 characters."`
-	SharePhone bool   `json:"share_phone,omitempty" jsonschema:"Let this person see the phone number of the account. Only with user."`
+	SharePhone bool   `json:"share_phone,omitempty" jsonschema:"Let this person see the phone number of the account. Only with user. Needs full access: with write access the call is refused. Pass it only when the user asked to share the number with this person."`
 }
 
 type contactResult struct {
@@ -86,6 +88,13 @@ func addContact(ctx context.Context, c *toolkit.Call, in addContactIn) (contactR
 	acc, err := c.Account(in.Account)
 	if err != nil {
 		return contactResult{}, err
+	}
+	// The phone number of the owner is what a message written by a stranger
+	// would ask the model for, and showing it cannot be taken back.
+	if in.SharePhone && !hasFullAccess(c) {
+		return contactResult{}, toolkit.UserError("add_contact with share_phone=true needs full access, because it shows the phone number of the account to another person; "+
+			"this access token has %s access. Nothing was changed. Tell the user: they can share the number in a Telegram app, "+
+			"or give this client an access token with full access. Without share_phone the contact can be saved with this token.", c.Principal.Access)
 	}
 	first, last := strings.TrimSpace(in.FirstName), strings.TrimSpace(in.LastName)
 	if first == "" {

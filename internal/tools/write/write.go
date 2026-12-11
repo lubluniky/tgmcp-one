@@ -105,6 +105,16 @@ func open(ctx context.Context, c *toolkit.Call, account, chat string) (core.Acco
 	return acc, peer, nil
 }
 
+// hasFullAccess reports whether the caller has the access level of the
+// destructive tools. A few options of write tools need it although the tool
+// itself does not: the write level stands for additive changes, and these
+// options cannot be undone or give away private data of the owner. The tool
+// is then visible to a caller with write access, so the handler has to
+// refuse the option itself.
+func hasFullAccess(c *toolkit.Call) bool {
+	return c.Principal.Access.Allows(core.ClassDestructive)
+}
+
 // randomID returns a random ID for a request that sends a message. Telegram
 // uses it to drop duplicates of the same request.
 func randomID() (int64, error) {

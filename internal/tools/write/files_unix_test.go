@@ -23,7 +23,7 @@ func TestOpenRegularDoesNotBlockOnFIFO(t *testing.T) {
 
 	done := make(chan error, 1)
 	go func() {
-		_, _, err := openRegular(fifo)
+		_, _, err := openAnyFile(fifo)
 		done <- err
 	}()
 	select {
