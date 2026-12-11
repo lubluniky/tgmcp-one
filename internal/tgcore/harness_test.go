@@ -422,9 +422,12 @@ func (e *testEnv) restart() {
 	e.start()
 }
 
+// testCtx bounds the calls of one test. The budget is generous: a test that
+// connects several clients pays for a key exchange each time, which takes
+// seconds under the race detector on a slow machine.
 func testCtx(t *testing.T) context.Context {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	t.Cleanup(cancel)
 	return ctx
 }
