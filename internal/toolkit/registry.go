@@ -47,6 +47,8 @@ type Deps struct {
 
 // Spec describes a tool.
 type Spec struct {
+	// LocalOnly hides tools from all HTTP tokens.
+	LocalOnly bool
 	// Name is the MCP tool name: snake_case, verb first, e.g. "send_message".
 	Name string
 	// Title is a short human-readable name, e.g. "Send message".
@@ -264,7 +266,7 @@ func (r *Registry) Specs() []Spec {
 // not see them.
 func (r *Registry) Install(s *mcp.Server, p Principal) {
 	for _, t := range r.tools {
-		if p.Access.Allows(t.spec.Class) {
+		if (!t.spec.LocalOnly || p.TokenID == LocalTokenID) && p.Access.Allows(t.spec.Class) {
 			t.install(s, p)
 		}
 	}

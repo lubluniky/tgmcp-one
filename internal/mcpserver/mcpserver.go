@@ -21,11 +21,13 @@ import (
 	"github.com/lubluniky/tgmcp-one/internal/toolkit"
 	readtools "github.com/lubluniky/tgmcp-one/internal/tools/read"
 	writetools "github.com/lubluniky/tgmcp-one/internal/tools/write"
+	"github.com/lubluniky/tgmcp-one/plugins/commands"
 )
 
 // Deps are the dependencies of the MCP endpoint.
 type Deps struct {
-	Manager core.Manager
+	Commands *commands.Service
+	Manager  core.Manager
 	// Store verifies access tokens (store.VerifyToken).
 	Store  *store.Store
 	Audit  *audit.Log
@@ -75,6 +77,9 @@ func NewHTTPHandler(d Deps) (http.Handler, error) {
 	})
 	readtools.Register(registry)
 	writetools.Register(registry)
+	if d.Commands != nil {
+		d.Commands.Register(registry)
+	}
 
 	e := &endpoint{
 		deps:      d,

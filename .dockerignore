@@ -24,3 +24,7 @@ runtime.json
 *.log
 audit.jsonl
 audit.jsonl.1
+
+# Local command plugin settings
+commands.json
+t3-hook.json

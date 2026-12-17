@@ -397,6 +397,8 @@ const (
 
 // Event is an update received from Telegram while the daemon was running.
 type Event struct {
+	// Local marks messages that may have originated from this daemon.
+	Local bool
 	// Seq is a per-account sequence number, strictly increasing, starting at 1.
 	// It is not persisted: it restarts when the daemon restarts.
 	Seq uint64

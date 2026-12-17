@@ -53,9 +53,10 @@ var errStillStopping = errors.New("the previous client has not stopped yet")
 // account is one Telegram account: the stable part that survives restarts of
 // its client. It implements core.Account.
 type account struct {
-	m   *Manager
-	id  string
-	log *slog.Logger
+	writes writeGuard
+	m      *Manager
+	id     string
+	log    *slog.Logger
 
 	session *sessionFile
 	feed    *feed

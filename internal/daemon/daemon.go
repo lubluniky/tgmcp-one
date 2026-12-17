@@ -27,6 +27,7 @@ import (
 	"github.com/lubluniky/tgmcp-one/internal/store"
 	"github.com/lubluniky/tgmcp-one/internal/tgcore"
 	"github.com/lubluniky/tgmcp-one/internal/web"
+	"github.com/lubluniky/tgmcp-one/plugins/commands"
 )
 
 // Options configure the daemon.
@@ -245,7 +246,12 @@ func run(ctx context.Context, opts Options, w wiring) (err error) {
 	requestShutdown := func() { shutdownOnce.Do(func() { close(shutdown) }) }
 
 	startedAt := time.Now().UTC()
+	plugin, err := commands.Open(paths.Home, logger)
+	if err != nil {
+		return fmt.Errorf("commands plugin: %w", err)
+	}
 	mcpHandler, err := w.newMCP(mcpserver.Deps{
+		Commands:   plugin,
 		Manager:    manager,
 		Store:      st,
 		Audit:      auditLog,
@@ -313,6 +319,13 @@ func run(ctx context.Context, opts Options, w wiring) (err error) {
 	if !tcpAddr.IP.IsLoopback() {
 		logger.Warn("LISTENING ON A NON-LOOPBACK ADDRESS: the admin UI and the MCP endpoint are reachable from the network. "+
 			"Put tgmcp behind a reverse proxy with TLS, or listen on 127.0.0.1.", "listen", ln.Addr().String())
+	}
+	if plugin != nil {
+		pluginCtx, stop := context.WithCancel(ctx)
+		done := make(chan struct{})
+		go func() { defer close(done); plugin.Run(pluginCtx, manager) }()
+		defer func() { stop(); <-done }()
+		logger.Info("commands plugin enabled")
 	}
 	if opts.OpenBrowser {
 		// In the background: a slow browser must not delay serving.

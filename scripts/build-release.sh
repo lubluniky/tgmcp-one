@@ -85,10 +85,10 @@ trap 'rm -rf "$stage"' EXIT
 # Copy README.md and LICENSE once, so every archive gets the same files.
 mkdir "$stage/extras"
 extras=()
-for f in README.md LICENSE; do
+for f in README.md LICENSE site/commands-agent.txt site/commands.example.json site/t3-hook.py; do
 	if [ -f "$f" ]; then
-		cp "$f" "$stage/extras/$f"
-		extras+=("$stage/extras/$f")
+		cp "$f" "$stage/extras/"
+		extras+=("$stage/extras/$(basename "$f")")
 	fi
 done
 

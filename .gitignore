@@ -26,3 +26,7 @@ audit.jsonl.1
 
 # Wrangler state of the landing page (site/)
 .wrangler/
+
+# Local command plugin settings
+commands.json
+t3-hook.json

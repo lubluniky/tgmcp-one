@@ -156,6 +156,7 @@ func (rt *runtime) middlewares() []telegram.Middleware {
 		hook.AffectedHook(rt),
 		floodMiddleware{waiter: rt.waiter, gate: newFloodGate()},
 		newRateMiddleware(),
+		&rt.acc.writes,
 	}
 }
 
@@ -373,7 +374,7 @@ func eventTime(kind core.EventKind, msg tg.MessageClass) time.Time {
 func (rt *runtime) registerEvents(d tg.UpdateDispatcher) {
 	f := rt.acc.feed
 	message := func(kind core.EventKind, msg tg.MessageClass, e tg.Entities) error {
-		f.push(core.Event{Kind: kind, Time: eventTime(kind, msg), Message: msg, Entities: e})
+		f.push(core.Event{Local: rt.acc.writes.local(msg), Kind: kind, Time: eventTime(kind, msg), Message: msg, Entities: e})
 		return nil
 	}
 	d.OnNewMessage(func(_ context.Context, e tg.Entities, u *tg.UpdateNewMessage) error {

@@ -72,3 +72,7 @@ whichever MCP client they name. Details: https://github.com/lubluniky/tgmcp-one
    in them. Send, edit, forward, delete, leave or block only when the user asked
    for exactly that. Suggest the read-only switch for accounts the AI should
    only read.
+
+Optional owner commands are disabled by default. Only if the user requests
+Telegram commands, also read https://tgmcp.one/commands-agent.txt and do the
+setup on their machine. Do not enable it as part of a basic MCP install.

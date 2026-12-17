@@ -1,0 +1,17 @@
+{
+  "owners": {"example-account": 123456789},
+  "commands": {
+    ".h": {"action":"help","help":"Show commands"},
+    ".a": {"help":"Ask the agent"},
+    ".fix": {"needs_input":true,"help":"Proofread","instruction":"Correct spelling and grammar in the text or reply. Preserve voice, language, slang and meaning. Return the corrected text only."},
+    ".tr": {"needs_input":true,"help":"Translate","instruction":"Translate the text or reply to the requested language. If unspecified use the owner's preferred language. Return only the translation."},
+    ".sum": {"help":"Summarize","instruction":"Summarize the recent conversation within this chat and topic. Highlight decisions and open questions."},
+    ".cancel": {"action":"cancel","help":"Cancel the latest command here or a specific command by reply"}
+  },
+  "profiles": {
+    "fast": {"tier":"fast"},
+    "uf": {"route":"uf","model":"example-fast-model","effort":"medium","tier":"ultrafast"}
+  },
+  "routes": {"default":false,"uf":false},
+  "max_agents":4
+}

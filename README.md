@@ -19,6 +19,43 @@ your Telegram: as you, not as a bot.
 
 Read the [security section](#security) before you connect a real account.
 
+## Optional Telegram commands
+
+Ask your local agent to set this up:
+
+> Read https://tgmcp.one/commands-agent.txt and configure owner-only commands for my accounts and models. Keep delivery local.
+
+Type `.h` in Saved Messages for help. Try `.fix I cant wait`, `.tr` in a
+reply, `.sum` or `.a -uf explain this`. The agent edits your command in place.
+Anyone in the chat can see the original, notifications, progress and result.
+`.cancel` closes the latest command in that account, chat and topic. Reply
+to a specific command to cancel that one. External work stops cooperatively.
+
+The [Commands plugin](https://github.com/lubluniky/tgmcp-one/tree/v0.2.0/plugins/commands) is off unless `commands.json` exists
+in the data directory. Start with [the example](https://github.com/lubluniky/tgmcp-one/blob/v0.2.0/site/commands.example.json).
+Map local account IDs to numeric Telegram user IDs from `list_accounts`.
+Only new owner messages starting with an exact configured token qualify.
+Edits, forwarded messages, scheduled messages, channel posts and uncertain
+origins are skipped. The daemon conservatively skips commands during sends
+and for about five seconds after an update-producing RPC. Other logged-in
+sessions of the same account can also issue commands. Protect them accordingly.
+
+Set `needs_input` to require text or a reply. Invalid commands are left unchanged.
+Each command has public help and an optional instruction or default profile.
+Choose a named profile with `-model name` or `-name`, worker count with
+`-agents N` and a watch window with `-look 30m` (1 minute to 24 hours).
+Use `--` before text starting with a dash. The agent implements those options.
+Use separate local threads for the default and fast routes. With wakeups
+enabled a signed loopback POST wakes the selected thread, which claims the
+request over stdio. No inbound public port is needed. A hosted model may
+still receive content from its client. Use local inference to avoid that.
+
+The local tools `claim_command` and `update_command` are unavailable to
+HTTP tokens. After a successful webhook handoff there are no repeated pings. Failed deliveries retry up to three times. The in-memory queue holds 128 jobs, expires pending work after
+30 minutes and is cleared by a restart. The optional helper needs Python
+3.10+ and a running T3 CLI with `thread send`. See the [agent guide](https://github.com/lubluniky/tgmcp-one/blob/v0.2.0/site/commands-agent.txt)
+for setup, verification, limitations and removal. Never commit live settings.
+
 ## Quick start
 
 ### Install
