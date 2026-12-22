@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/lubluniky/tgmcp-one/internal/audit"
+	"github.com/lubluniky/tgmcp-one/internal/chathooks"
 	"github.com/lubluniky/tgmcp-one/internal/config"
 	"github.com/lubluniky/tgmcp-one/internal/core"
 	"github.com/lubluniky/tgmcp-one/internal/mcpserver"
@@ -250,8 +251,13 @@ func run(ctx context.Context, opts Options, w wiring) (err error) {
 	if err != nil {
 		return fmt.Errorf("commands plugin: %w", err)
 	}
+	hooks, err := chathooks.New(chathooks.Options{Manager: manager, Store: st, Logger: logger})
+	if err != nil {
+		return fmt.Errorf("chat hooks: %w", err)
+	}
 	mcpHandler, err := w.newMCP(mcpserver.Deps{
 		Commands:   plugin,
+		Hooks:      hooks,
 		Manager:    manager,
 		Store:      st,
 		Audit:      auditLog,
@@ -320,6 +326,10 @@ func run(ctx context.Context, opts Options, w wiring) (err error) {
 		logger.Warn("LISTENING ON A NON-LOOPBACK ADDRESS: the admin UI and the MCP endpoint are reachable from the network. "+
 			"Put tgmcp behind a reverse proxy with TLS, or listen on 127.0.0.1.", "listen", ln.Addr().String())
 	}
+	hooksCtx, stopHooks := context.WithCancel(ctx)
+	hooksDone := make(chan struct{})
+	go func() { defer close(hooksDone); hooks.Run(hooksCtx) }()
+	defer func() { stopHooks(); <-hooksDone }()
 	if plugin != nil {
 		pluginCtx, stop := context.WithCancel(ctx)
 		done := make(chan struct{})

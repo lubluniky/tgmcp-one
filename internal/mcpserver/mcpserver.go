@@ -16,6 +16,7 @@ import (
 	"golang.org/x/time/rate"
 
 	"github.com/lubluniky/tgmcp-one/internal/audit"
+	"github.com/lubluniky/tgmcp-one/internal/chathooks"
 	"github.com/lubluniky/tgmcp-one/internal/core"
 	"github.com/lubluniky/tgmcp-one/internal/store"
 	"github.com/lubluniky/tgmcp-one/internal/toolkit"
@@ -27,7 +28,9 @@ import (
 // Deps are the dependencies of the MCP endpoint.
 type Deps struct {
 	Commands *commands.Service
-	Manager  core.Manager
+	// Hooks are the chat hooks. Nil leaves their tools out.
+	Hooks   *chathooks.Service
+	Manager core.Manager
 	// Store verifies access tokens (store.VerifyToken).
 	Store  *store.Store
 	Audit  *audit.Log
@@ -79,6 +82,9 @@ func NewHTTPHandler(d Deps) (http.Handler, error) {
 	writetools.Register(registry)
 	if d.Commands != nil {
 		d.Commands.Register(registry)
+	}
+	if d.Hooks != nil {
+		d.Hooks.Register(registry)
 	}
 
 	e := &endpoint{
@@ -183,7 +189,7 @@ func (e *endpoint) newServer(p toolkit.Principal) *mcp.Server {
 		Title:   "Telegram (tgmcp)",
 		Version: e.deps.Version,
 	}, &mcp.ServerOptions{
-		Instructions: instructions(p),
+		Instructions: instructions(p, e.deps.Hooks != nil),
 		Logger:       e.sdkLogger,
 		SchemaCache:  e.schemas,
 		// Stateless: no log messages and no list-changed notifications.

@@ -89,6 +89,8 @@ type state struct {
 	Tokens         []tokenRecord   `json:"tokens"`
 	// AdminPassword is the argon2id hash of the optional admin UI password.
 	AdminPassword string `json:"admin_password,omitempty"`
+	// ChatHooks are the chats agents are attached to, see ChatHook.
+	ChatHooks []ChatHook `json:"chat_hooks,omitempty"`
 }
 
 // Store is the persistent state. It is safe for concurrent use.
@@ -279,7 +281,8 @@ func (s *Store) PutAccount(rec AccountRecord) error {
 // DeleteAccount removes an account record. If it was the default, the oldest
 // remaining account becomes the default. Tokens restricted to the account
 // lose it from their list; a token restricted only to this account is revoked,
-// as an empty list would mean "all accounts".
+// as an empty list would mean "all accounts". The chat hooks of the account
+// go with it.
 func (s *Store) DeleteAccount(id string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -310,6 +313,7 @@ func (s *Store) DeleteAccount(id string) error {
 		tokens = append(tokens, t)
 	}
 	s.st.Tokens = tokens
+	s.st.ChatHooks = slices.DeleteFunc(slices.Clone(s.st.ChatHooks), func(h ChatHook) bool { return h.AccountID == id })
 	if err := s.saveLocked(); err != nil {
 		s.st = prev
 		return err

@@ -6,7 +6,7 @@
 #   python3 -c 'import re,hashlib,base64;s=open("site/index.html").read();[print(t,base64.b64encode(hashlib.sha256(b.encode()).digest()).decode()) for t in ("style","script") for b in re.findall("<%s>(.*?)</%s>"%(t,t),s,re.S)]'
 
 /*
-  Content-Security-Policy: default-src 'none'; style-src 'sha256-bsYRViGucjnaqI5FxYQ2iPEIKg0OH4b4MY8ugffLm9M='; script-src 'sha256-nvKVn0fvQRAheXHXNxomy7R2sSejNRreKs6fDP/pq2o='; img-src 'self'; font-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'
+  Content-Security-Policy: default-src 'none'; style-src 'sha256-XwL/StbDj/hjQUEiXi3WXbld8FDdI/zAgDwT5LbAV7Y='; script-src 'sha256-aZ/t/jCjn40i+UIQIRAqySAzAV8cO2AnMpkURQQaeQs='; img-src 'self'; font-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'
   X-Content-Type-Options: nosniff
   Referrer-Policy: no-referrer
   X-Frame-Options: DENY

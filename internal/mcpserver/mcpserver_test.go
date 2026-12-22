@@ -17,6 +17,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/lubluniky/tgmcp-one/internal/audit"
+	"github.com/lubluniky/tgmcp-one/internal/chathooks"
 	"github.com/lubluniky/tgmcp-one/internal/core"
 	"github.com/lubluniky/tgmcp-one/internal/core/coretest"
 	"github.com/lubluniky/tgmcp-one/internal/mcpserver"
@@ -267,6 +268,48 @@ func TestServerInfoAndInstructions(t *testing.T) {
 	full := f.connect(f.token(core.AccessFull)).InitializeResult().Instructions
 	if !strings.Contains(full, "ACTING") || !strings.Contains(full, "cannot be undone") || strings.Contains(full, "This connection is read-only") {
 		t.Errorf("instructions of a full token:\n%s", full)
+	}
+}
+
+func TestChatHooks(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "state.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager := coretest.NewManager()
+	manager.AddAccount(core.AccountInfo{ID: "main", UserID: 1, FirstName: "Me"}, nil)
+	hooks, err := chathooks.New(chathooks.Options{Manager: manager, Store: st})
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler, err := mcpserver.NewHTTPHandler(mcpserver.Deps{Manager: manager, Store: st, Hooks: hooks, LocalToken: localToken})
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(handler)
+	t.Cleanup(server.Close)
+	f := &fixture{t: t, server: server, handler: handler, store: st}
+
+	read, write := f.connect(f.token(core.AccessRead)), f.connect(f.token(core.AccessWrite))
+	if names := toolNames(t, read); !slices.Contains(names, "list_hooks") || slices.Contains(names, "set_hook") || slices.Contains(names, "read_hook") {
+		t.Errorf("a read token sees %v", names)
+	}
+	names := toolNames(t, write)
+	for _, name := range []string{"set_hook", "read_hook", "remove_hook", "list_hooks"} {
+		if !slices.Contains(names, name) {
+			t.Errorf("a write token does not see %s", name)
+		}
+	}
+	if strings.Contains(read.InitializeResult().Instructions, "CHAT HOOKS") {
+		t.Error("a read-only connection is told to set hooks")
+	}
+	for _, want := range []string{"CHAT HOOKS", "set_hook", "read_hook", "remove_hook", "sendMode"} {
+		if !strings.Contains(write.InitializeResult().Instructions, want) {
+			t.Errorf("the instructions of a write token do not mention %q", want)
+		}
+	}
+	if strings.Contains(newFixture(t).connect(localToken).InitializeResult().Instructions, "CHAT HOOKS") {
+		t.Error("a server without chat hooks tells about them")
 	}
 }
 

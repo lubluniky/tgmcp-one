@@ -73,6 +73,10 @@ whichever MCP client they name. Details: https://github.com/lubluniky/tgmcp-one
    for exactly that. Suggest the read-only switch for accounts the AI should
    only read.
 
+To watch a chat, an agent in T3 Code attaches itself with the tool set_hook and
+is woken by new messages; its description says how. Don't write a polling
+script or a cron job for that. Needs tgmcp 0.3 or newer.
+
 Optional owner commands are disabled by default. Only if the user requests
 Telegram commands, also read https://tgmcp.one/commands-agent.txt and do the
 setup on their machine. Do not enable it as part of a basic MCP install.
