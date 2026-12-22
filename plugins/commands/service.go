@@ -158,7 +158,9 @@ func eligible(m *tg.Message, self int64, ents tg.Entities, start, now time.Time)
 	}
 	switch p := m.PeerID.(type) {
 	case *tg.PeerUser:
-		return m.Out || (p.UserID == self && m.FromID != nil)
+		// Only the owner can write to Saved Messages; Telegram sets neither
+		// the out flag nor from_id there. Forwards are rejected above.
+		return m.Out || p.UserID == self
 	case *tg.PeerChat:
 		return m.Out
 	case *tg.PeerChannel:
