@@ -12,7 +12,7 @@ require (
 	go.etcd.io/bbolt v1.5.0
 	golang.org/x/crypto v0.61.0
 	golang.org/x/net v0.65.0
-	golang.org/x/time v0.15.0
+	golang.org/x/time v0.16.0
 	rsc.io/qr v0.2.0
 )
 
