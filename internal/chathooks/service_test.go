@@ -227,3 +227,32 @@ func TestHookEvictedEvents(t *testing.T) {
 	h.clock.Advance(time.Hour)
 	h.none("only once")
 }
+
+// TestHookSurvivesARestart: a call that did not get through before the daemon
+// ended is made by the next one, and only once.
+func TestHookSurvivesARestart(t *testing.T) {
+	h := newHookEnv(t)
+	h.status.Store(http.StatusInternalServerError)
+	h.incoming(alicePeer)
+	h.expect("the attempt that fails")
+	pending := func() bool { return h.store.ChatHooks()[0].Pending }
+	eventually(t, "the failure", func() bool { return h.svc.Hooks(func(string) bool { return true })[0].LastError != "" })
+	require.True(t, pending())
+
+	h.status.Store(http.StatusOK)
+	h.svc = h.next(t)
+	h.run()
+	h.expect("the next daemon makes it")
+	eventually(t, "the call to be done", func() bool { return !pending() })
+	h.svc = h.next(t)
+	h.run()
+	h.none("nothing is due")
+}
+
+// next is the service of the daemon that follows, on the same store.
+func (h *hookEnv) next(t *testing.T) *Service {
+	t.Helper()
+	svc, err := New(Options{Manager: h.svc.manager, Store: h.store, Clock: h.clock, Logger: h.svc.log})
+	require.NoError(t, err)
+	return svc
+}

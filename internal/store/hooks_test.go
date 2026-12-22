@@ -41,6 +41,13 @@ func TestChatHooks(t *testing.T) {
 	require.ErrorIs(t, err, ErrInvalidInput)
 	assert.NotContains(t, err.Error(), "s3cr3t")
 
+	require.NoError(t, s.SetChatHookPending(first.ID, true))
+	again.Pending = true
+	kept, err := s.PutChatHook(again)
+	require.NoError(t, err)
+	assert.True(t, kept.Pending, "a call that is due stays due when the hook is set again")
+	require.NoError(t, s.SetChatHookPending("nope", true))
+
 	// The hooks survive a restart.
 	s, err = Open(path)
 	require.NoError(t, err)

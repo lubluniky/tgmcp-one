@@ -310,6 +310,7 @@ func (s *Service) mark(acc core.Account, messageID int, matches func(h store.Cha
 				st.attempts = 0
 			}
 			st.lastMessageID, st.firedAt, st.pending = max(st.lastMessageID, messageID), s.clock.Now(), true
+			s.savePending(h.ID, true)
 			fired = true
 		}
 		s.mu.Unlock()
@@ -368,6 +369,7 @@ func (s *Service) call(ctx context.Context, h store.ChatHook) {
 	defer s.mu.Unlock()
 	if failure == "" {
 		st.attempts, st.lastError = 0, ""
+		s.savePending(h.ID, st.pending)
 		s.log.Debug("chat hooks: the agent was called", "hook", h.ID)
 		return
 	}
@@ -378,11 +380,33 @@ func (s *Service) call(ctx context.Context, h store.ChatHook) {
 	if !gone && st.attempts < maxAttempts {
 		st.pending = true
 	}
+	s.savePending(h.ID, st.pending)
 	s.log.Warn("chat hooks: the call failed", "hook", h.ID, "reason", failure, "attempt", st.attempts, "retry", st.pending)
+}
+
+// savePending keeps in the store whether a call of a hook is still to be
+// made. A failure costs at most a wake-up if the daemon ends right now.
+func (s *Service) savePending(id string, pending bool) {
+	if err := s.store.SetChatHookPending(id, pending); err != nil {
+		s.log.Warn("chat hooks: save the state of a hook", "hook", id, "error", err)
+	}
+}
+
+// resumePending takes up the calls that did not get through before the daemon
+// ended.
+func (s *Service) resumePending() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, h := range s.store.ChatHooks() {
+		if h.Pending && s.states[h.ID] == nil {
+			s.states[h.ID] = &hookState{pending: true, firedAt: s.clock.Now()}
+		}
+	}
 }
 
 // runCalls makes the calls of the chat hooks until ctx is done.
 func (s *Service) runCalls(ctx context.Context) {
+	s.resumePending()
 	for ctx.Err() == nil {
 		var timer clock.Timer
 		var due <-chan time.Time

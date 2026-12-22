@@ -39,6 +39,9 @@ type ChatHook struct {
 	// that was there when the hook was set; 0 if the chat was empty.
 	ReadUpTo  int       `json:"read_up_to,omitempty"`
 	CreatedAt time.Time `json:"created_at"`
+	// Pending: the hook fired and its call has not got through yet. It is
+	// kept so that the call is made even if the daemon ends before.
+	Pending bool `json:"pending,omitempty"`
 }
 
 // ChatHooks returns the hooks, oldest first.
@@ -76,7 +79,7 @@ func (s *Store) PutChatHook(h ChatHook) (ChatHook, error) {
 	})
 	if idx >= 0 {
 		h.ID, h.CreatedAt = next[idx].ID, next[idx].CreatedAt
-		h.ReadUpTo = next[idx].ReadUpTo
+		h.ReadUpTo, h.Pending = next[idx].ReadUpTo, next[idx].Pending
 		next[idx] = h
 	} else {
 		if len(next) >= MaxChatHooks {
@@ -108,6 +111,25 @@ func (s *Store) AdvanceChatHook(id string, readUpTo int) error {
 	prev := s.st.ChatHooks
 	s.st.ChatHooks = slices.Clone(prev)
 	s.st.ChatHooks[idx].ReadUpTo = readUpTo
+	if err := s.saveLocked(); err != nil {
+		s.st.ChatHooks = prev
+		return err
+	}
+	return nil
+}
+
+// SetChatHookPending records whether a call of a hook is still to be made. A
+// hook that is gone is ignored.
+func (s *Store) SetChatHookPending(id string, pending bool) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	idx := slices.IndexFunc(s.st.ChatHooks, func(h ChatHook) bool { return h.ID == id })
+	if idx < 0 || s.st.ChatHooks[idx].Pending == pending {
+		return nil
+	}
+	prev := s.st.ChatHooks
+	s.st.ChatHooks = slices.Clone(prev)
+	s.st.ChatHooks[idx].Pending = pending
 	if err := s.saveLocked(); err != nil {
 		s.st.ChatHooks = prev
 		return err
