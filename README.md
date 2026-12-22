@@ -40,6 +40,11 @@ origins are skipped. The daemon conservatively skips commands during sends
 and for about five seconds after an update-producing RPC. Other logged-in
 sessions of the same account can also issue commands. Protect them accordingly.
 
+`.link my-repo` ties the current chat to local projects, so `.a check what was
+merged` knows which code is meant. `.link` shows the links and `.link off`
+removes them. The agent keeps them in a local JSON file. It is an instruction
+in the example configuration, not part of the daemon.
+
 Set `needs_input` to require text or a reply. Invalid commands are left unchanged.
 Each command has public help and an optional instruction or default profile.
 Choose a named profile with `-model name` or `-name`, worker count with

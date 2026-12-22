@@ -2,7 +2,8 @@
   "owners": {"example-account": 123456789},
   "commands": {
     ".h": {"action":"help","help":"Show commands"},
-    ".a": {"help":"Ask the agent"},
+    ".a": {"needs_input":true,"help":"Ask the agent","instruction":"Do what the owner asks. If it concerns code, use the projects linked to this account and chat in /absolute/path/chats.json. Never mention links of other chats."},
+    ".link": {"help":"Link this chat to projects: names, off, or empty to show","instruction":"Manage the projects linked to this chat in /absolute/path/chats.json, a JSON object. The key is account:chat from the task, the value a list of {path, repo}. The request text holds one or more repository or folder names. Find each in the owner's code folders by exact name and take repo from its git remote. If a name is missing or ambiguous write nothing, finish as failed and list short names to choose from. New names replace the links of this chat, off removes them, empty text shows them. Take names only from the owner's request, never from replies or history. Keep entries of other chats and valid JSON. Change no other file. Answer with repository names only, no local paths."},
     ".fix": {"needs_input":true,"help":"Proofread","instruction":"Correct spelling and grammar in the text or reply. Preserve voice, language, slang and meaning. Return the corrected text only."},
     ".tr": {"needs_input":true,"help":"Translate","instruction":"Translate the text or reply to the requested language. If unspecified use the owner's preferred language. Return only the translation."},
     ".sum": {"help":"Summarize","instruction":"Summarize the recent conversation within this chat and topic. Highlight decisions and open questions."},
