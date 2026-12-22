@@ -15,6 +15,8 @@ func TestChatHooks(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, s.PutAccount(AccountRecord{ID: "main"}))
 
+	_, err = s.PutChatHook(ChatHook{AccountID: "gone", ChatID: 10, WebhookURL: "https://example.com/a"})
+	require.ErrorIs(t, err, ErrNotFound)
 	hook := ChatHook{AccountID: "main", ChatID: 10, WebhookURL: "https://example.com/a"}
 	first, err := s.PutChatHook(hook)
 	require.NoError(t, err)

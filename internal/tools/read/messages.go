@@ -336,11 +336,28 @@ type NewMessages struct {
 	More bool
 }
 
+// LatestID returns the ID of the newest message of a chat, 0 if it is empty.
+func LatestID(ctx context.Context, acc core.Account, peer peers.Peer) (int, error) {
+	w, err := historyArgs{Limit: 1}.window()
+	if err != nil {
+		return 0, err
+	}
+	res, err := chatFetcher(acc, peer)(ctx, w)
+	if err != nil {
+		return 0, err
+	}
+	latest := 0
+	for _, m := range unpackMessages(res).messages {
+		latest = max(latest, messageID(m))
+	}
+	return latest, nil
+}
+
 // ReadAfter reads the messages of a chat newer than the message afterID, for
-// tools that keep a position in a chat themselves. With afterID 0 it reads the
-// latest messages. limit is bounded as in get_messages.
+// tools that keep a position in a chat themselves. With afterID 0 it reads
+// from the first message of the chat. limit is bounded as in get_messages.
 func ReadAfter(ctx context.Context, acc core.Account, peer peers.Peer, afterID, limit int) (NewMessages, error) {
-	w, err := historyArgs{AfterID: afterID, Limit: limit}.window()
+	w, err := historyArgs{AfterID: afterID, FromStart: afterID == 0, Limit: limit}.window()
 	if err != nil {
 		return NewMessages{}, err
 	}

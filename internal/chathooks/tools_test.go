@@ -96,6 +96,22 @@ func TestReadHook(t *testing.T) {
 	assert.Empty(t, messageIDs(t, e.call("read_hook", args{"hook_id": id})))
 }
 
+// TestReadHookOfAnEmptyChat: nothing was in the chat when the hook was set, so
+// reading begins with its first message, however small the page.
+func TestReadHookOfAnEmptyChat(t *testing.T) {
+	e := newEnv(t)
+	e.latest(alicePeer)
+	id := field(t, e.call("set_hook", args{"chat": "10", "webhook_url": hookURL}), "hook", "id")
+	e.history(alicePeer, func(req *tg.MessagesGetHistoryRequest) {
+		assert.Equal(t, 1, req.OffsetID)
+		assert.Equal(t, -1, req.AddOffset)
+	}, 5)
+	out := e.call("read_hook", args{"hook_id": id, "limit": 1})
+	assert.Equal(t, []int{5}, messageIDs(t, out))
+	e.history(alicePeer, func(req *tg.MessagesGetHistoryRequest) { assert.Equal(t, 6, req.OffsetID) }, 6)
+	assert.Equal(t, []int{6}, messageIDs(t, e.call("read_hook", args{"hook_id": id, "limit": 1})))
+}
+
 // TestSameWebhook: another chat can be attached to the webhook of a hook, and
 // the webhook is reported free only when its last hook goes.
 func TestSameWebhook(t *testing.T) {

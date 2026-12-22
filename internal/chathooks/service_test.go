@@ -28,6 +28,18 @@ type hookEnv struct {
 func newHookEnv(t *testing.T, mods ...func(*store.ChatHook)) *hookEnv {
 	t.Helper()
 	h := &hookEnv{serviceEnv: newServiceEnv(t), bodies: make(chan string, 100)}
+	hook := store.ChatHook{AccountID: "main", ChatID: aliceID, MinIntervalSeconds: 30, CreatedAt: testStart}
+	for _, mod := range mods {
+		mod(&hook)
+	}
+	h.serve(t, hook)
+	h.run()
+	return h
+}
+
+// serve starts the server that receives the calls and stores the hook.
+func (h *hookEnv) serve(t *testing.T, hook store.ChatHook) {
+	t.Helper()
 	h.status.Store(http.StatusOK)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
@@ -35,15 +47,10 @@ func newHookEnv(t *testing.T, mods ...func(*store.ChatHook)) *hookEnv {
 		h.bodies <- string(body)
 	}))
 	t.Cleanup(server.Close)
-	hook := store.ChatHook{AccountID: "main", ChatID: aliceID, WebhookURL: server.URL + "/s3cr3t", MinIntervalSeconds: 30, CreatedAt: testStart}
-	for _, mod := range mods {
-		mod(&hook)
-	}
+	hook.WebhookURL = server.URL + "/s3cr3t"
 	var err error
 	h.hook, err = h.store.PutChatHook(hook)
 	require.NoError(t, err)
-	h.run()
-	return h
 }
 
 func (h *hookEnv) incoming(peer tg.PeerClass, mods ...func(*tg.Message)) {
@@ -201,4 +208,22 @@ func TestHookGap(t *testing.T) {
 	channel.none("private chats")
 	channel.push(gap(superID, testStart.Add(time.Minute)))
 	channel.expect("the updates of the supergroup")
+}
+
+// TestHookEvictedEvents: when the feed dropped events before the watcher read
+// them, nobody knows their chats, and every hook of the account fires.
+func TestHookEvictedEvents(t *testing.T) {
+	e := newServiceEnv(t)
+	h := &hookEnv{serviceEnv: e, bodies: make(chan string, 100)}
+	h.serve(t, store.ChatHook{AccountID: "main", ChatID: aliceID, MinIntervalSeconds: 30, CreatedAt: testStart})
+	h.acc.Feed().Push(newMessage(h.message(alicePeer, "lost", func(m *tg.Message) { m.SetOut(false) })))
+	for range 5000 {
+		h.acc.Feed().Push(newMessage(h.message(superPeer, "another chat", func(m *tg.Message) { m.SetOut(false) })))
+	}
+	events, _ := h.acc.Feed().Since(0, 1)
+	require.Greater(t, events[0].Seq, uint64(1), "the first event is gone")
+	h.run()
+	h.expect("events are missing")
+	h.clock.Advance(time.Hour)
+	h.none("only once")
 }

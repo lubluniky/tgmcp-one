@@ -35,8 +35,8 @@ type ChatHook struct {
 	IncludeOwn bool `json:"include_own,omitempty"`
 	// MinIntervalSeconds is the shortest time between two calls.
 	MinIntervalSeconds int `json:"min_interval_seconds"`
-	// ReadUpTo is the newest message the agent has read through the hook, 0
-	// if that is not known.
+	// ReadUpTo is the newest message the agent has read through the hook, or
+	// that was there when the hook was set; 0 if the chat was empty.
 	ReadUpTo  int       `json:"read_up_to,omitempty"`
 	CreatedAt time.Time `json:"created_at"`
 }
@@ -64,6 +64,11 @@ func (s *Store) PutChatHook(h ChatHook) (ChatHook, error) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	// The account may have been removed, with its hooks, since the caller
+	// looked it up.
+	if !slices.ContainsFunc(s.st.Accounts, func(a AccountRecord) bool { return a.ID == h.AccountID }) {
+		return ChatHook{}, fmt.Errorf("account %q: %w", h.AccountID, ErrNotFound)
+	}
 	prev := s.st.ChatHooks
 	next := slices.Clone(prev)
 	idx := slices.IndexFunc(next, func(have ChatHook) bool {

@@ -233,8 +233,10 @@ Ask it to ("watch this chat and tell me when Alice answers"); it does the rest:
    only once: for further chats it passes `same_webhook_as` with the ID of the
    first hook;
 3. when a message arrives, tgmcp calls the address and T3 wakes the thread. The
-   agent calls `read_hook`, which returns the messages since its last read:
-   tgmcp keeps the position, also across restarts;
+   agent calls `read_hook`, which returns the messages since its last read, 30
+   at a time unless it asks for up to 100. While the result says `more`, it
+   calls again: unread pages alone do not wake it. tgmcp keeps the position,
+   also across restarts;
 4. when the watch is over it calls `remove_hook`.
 
 `list_hooks` shows what is attached and whether the last call failed. A hook
@@ -253,9 +255,12 @@ needs `write` access and an account that is not read-only.
   What tgmcp sent never counts. Edits and deletions do not either.
 - The first message calls at once; the next call comes 30 seconds later at the
   earliest (`min_interval_seconds`, 5 to 86400) and covers all messages in
-  between. A failed call is repeated for some minutes.
-- When Telegram skips updates, the hooks of the chats that may have missed a
-  message fire too.
+  between.
+- A failed call is tried up to eight times, first after 15 seconds and later
+  every 5 minutes, but never sooner than `min_interval_seconds`. After that, or
+  at once when the address answers 404 or 410, tgmcp waits for the next message.
+- When updates are lost, because Telegram skipped them or too many came at
+  once, the hooks of the chats that may have missed a message fire too.
 
 ## Access levels and accounts
 

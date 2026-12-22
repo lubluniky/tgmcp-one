@@ -148,7 +148,8 @@ type Hook struct {
 	IncludeOwn  bool
 	MinInterval time.Duration
 	CreatedAt   time.Time
-	// ReadUpTo is the newest message read through the hook, 0 if unknown.
+	// ReadUpTo is the newest message read through the hook, or that was there
+	// when it was set; 0 if the chat was empty.
 	ReadUpTo int
 	// LastMessageID is the newest message the hook fired for since the
 	// daemon started, 0 if there was none.
@@ -247,10 +248,6 @@ func (s *Service) nudge() {
 // new message arrived in, or, when Telegram skipped updates, those of the
 // chats whose messages may be missing.
 func (s *Service) fire(acc core.Account, e core.Event) {
-	hooks := s.store.ChatHooks()
-	if len(hooks) == 0 {
-		return
-	}
 	var matches func(h store.ChatHook) bool
 	messageID := 0
 	switch e.Kind {
@@ -284,8 +281,20 @@ func (s *Service) fire(acc core.Account, e core.Event) {
 	default:
 		return
 	}
+	s.mark(acc, messageID, matches)
+}
+
+// fireAll marks every hook of an account: events were lost before anybody
+// looked at them, so nobody knows which chats they belong to.
+func (s *Service) fireAll(acc core.Account) {
+	s.mark(acc, 0, func(store.ChatHook) bool { return true })
+}
+
+// mark makes the hooks of an account that match pending. messageID is the
+// message they fire for, 0 if it is not known.
+func (s *Service) mark(acc core.Account, messageID int, matches func(h store.ChatHook) bool) {
 	fired := false
-	for _, h := range hooks {
+	for _, h := range s.store.ChatHooks() {
 		if h.AccountID != acc.ID() || !matches(h) {
 			continue
 		}

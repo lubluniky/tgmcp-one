@@ -64,6 +64,7 @@ func newService(t *testing.T, mgr core.Manager) (*Service, *store.Store, *clock.
 	t.Helper()
 	st, err := store.Open(filepath.Join(t.TempDir(), "state.json"))
 	require.NoError(t, err)
+	require.NoError(t, st.PutAccount(store.AccountRecord{ID: "main"}))
 	clk, logs := clock.NewFake(testStart), &logBuffer{}
 	svc, err := New(Options{Manager: mgr, Store: st, Clock: clk,
 		Logger: slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug}))})

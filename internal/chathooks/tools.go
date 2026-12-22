@@ -157,7 +157,7 @@ func (t *tools) setHook(ctx context.Context, c *toolkit.Call, in setHookIn) (hoo
 		title, includeOwn = "Saved Messages", true
 	}
 	// Where the chat stands now: read_hook returns what comes after it.
-	latest, err := readtools.ReadAfter(ctx, acc, peer, 0, 1)
+	latest, err := readtools.LatestID(ctx, acc, peer)
 	if err != nil {
 		return hookOut{}, err
 	}
@@ -169,7 +169,7 @@ func (t *tools) setHook(ctx context.Context, c *toolkit.Call, in setHookIn) (hoo
 		Note:               note,
 		IncludeOwn:         includeOwn,
 		MinIntervalSeconds: int(interval / time.Second),
-		ReadUpTo:           latest.UpTo,
+		ReadUpTo:           latest,
 	})
 	if errors.Is(err, store.ErrInvalidInput) {
 		return hookOut{}, toolkit.UserError("%s", err.Error())

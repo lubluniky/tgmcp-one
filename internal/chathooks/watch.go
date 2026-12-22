@@ -92,6 +92,11 @@ func (s *Service) watch(ctx context.Context, acc core.Account) {
 	var after uint64
 	for {
 		events, latest := feed.Since(after, eventBatch)
+		if len(events) > 0 && events[0].Seq > after+1 {
+			// The feed keeps only so many events, and dropped some that were
+			// not read yet.
+			s.fireAll(acc)
+		}
 		for _, e := range events {
 			after = e.Seq
 			s.fire(acc, e)
