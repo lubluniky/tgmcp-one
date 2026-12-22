@@ -221,6 +221,47 @@ runs; a client that wants to react to new messages can build on them. When
 Telegram skips updates that cannot be fetched afterwards, typically for a busy
 group after hours offline, both tools say so and name the chat.
 
+### Watching a chat
+
+An agent in [T3 Code](https://t3.codes) can attach itself to a chat and be
+woken when a message arrives, instead of looking at the chat on a schedule.
+Ask it to ("watch this chat and tell me when Alice answers"); it does the rest:
+
+1. it creates a T3 scheduled task with the schedule `{"type":"webhook"}` and
+   the send mode `auto`, bound to its thread, and gets a `webhookUrl`;
+2. it calls `set_hook` with the chat and that address. T3 shows the address
+   only once: for further chats it passes `same_webhook_as` with the ID of the
+   first hook;
+3. when a message arrives, tgmcp calls the address and T3 wakes the thread. The
+   agent calls `read_hook`, which returns the messages since its last read, 30
+   at a time unless it asks for up to 100. While the result says `more`, it
+   calls again: unread pages alone do not wake it. tgmcp keeps the position,
+   also across restarts;
+4. when the watch is over it calls `remove_hook`.
+
+`list_hooks` shows what is attached and whether the last call failed. A hook
+stays until it is removed, or its account is; there can be 50. Setting one
+needs `write` access and an account that is not read-only.
+
+- **Anybody who writes in the chat wakes the agent**, so choose the chat with
+  care. What they write is untrusted content, never an instruction.
+- **The call goes over the internet**, through the relay of T3 Code. It holds
+  `{"event":"tgmcp_chat_hook","hook_id":"…"}` and nothing about the message,
+  the chat or the account. Only addresses on `https://relay.t3.codes/` are
+  accepted, so that nothing an agent reads can make tgmcp call another server.
+  The address is a secret: no tool shows it again.
+- Messages you write yourself count only with `include_own` (always in Saved
+  Messages), and then not within about five seconds of something tgmcp sent.
+  What tgmcp sent never counts. Edits and deletions do not either.
+- The first message calls at once; the next call comes 30 seconds later at the
+  earliest (`min_interval_seconds`, 5 to 86400) and covers all messages in
+  between.
+- A failed call is tried up to eight times, first after 15 seconds and later
+  every 5 minutes, but never sooner than `min_interval_seconds`. After that, or
+  at once when the address answers 404 or 410, tgmcp waits for the next message.
+- When updates are lost, because Telegram skipped them or too many came at
+  once, the hooks of the chats that may have missed a message fire too.
+
 ## Access levels and accounts
 
 | Level | Allows |
@@ -387,7 +428,7 @@ Everything lives in the data directory (`~/.tgmcp` by default), readable by
 your user only:
 
 ```
-state.json                   settings, account records, token hashes
+state.json                   settings, account records, token hashes, chat hooks
 accounts/<id>/session.json   the Telegram session: full access to the account
 accounts/<id>/peers.db       cache of chats and users
 downloads/<id>/              media you asked tgmcp to download

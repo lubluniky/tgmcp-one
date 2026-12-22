@@ -53,6 +53,7 @@ everything else talks to it:
 | `internal/toolkit` | Framework for MCP tools: registry, access control, rendering. |
 | `internal/tools/read` | Read-only MCP tools. |
 | `internal/tools/write` | Write and destructive MCP tools. |
+| `internal/chathooks` | Chat hooks: watches the event feeds, calls the webhooks of agents, and the tools that set, read and remove hooks. |
 | `internal/mcpserver` | MCP server assembly, Streamable HTTP endpoint, bearer auth. |
 | `internal/web` | Admin UI, REST API, control API, HTTP security. |
 | `internal/daemon` | Process wiring, runtime file, lock, background start. |
@@ -115,7 +116,7 @@ for users, negative for basic groups, `-100…` for channels and supergroups
 0600.
 
 ```
-state.json                 settings, account records, token hashes
+state.json                 settings, account records, token hashes, chat hooks (with their secret webhook URLs)
 runtime.json               pid, URL and per-process secrets of the running daemon
 daemon.lock  daemon.log    single-instance lock, background log
 open-*.html                launcher pages of `tgmcp open` (0600, removed within minutes)

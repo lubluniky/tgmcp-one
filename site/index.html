@@ -251,6 +251,8 @@ h1{
 .grid li{padding:32px 32px 36px 48px;border-left:1px solid var(--line);border-top:1px solid var(--line);transition:background .2s}
 .grid li:nth-child(-n+3){border-top:0}
 .grid li:nth-child(3n+1){border-left:0}
+.grid .wide{grid-column:1/-1}
+.grid .wide a{color:var(--accent);white-space:nowrap}
 .grid li:hover{background:var(--bg-raised)}
 .grid .icon{color:var(--fg-2);transition:color .2s}
 .grid li:hover .icon{color:var(--accent-bright)}
@@ -464,6 +466,11 @@ footer a:hover{color:var(--fg)}
         <b data-i="f6.t">Local or remote</b>
         <p data-i="f6.d">Clients on the same machine connect over stdio; others over HTTP with an access token.</p>
       </li>
+      <li class="wide">
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 16V11a6 6 0 0 1 12 0v5l1.5 2h-15L6 16z"/><path d="M10 20.5a2.2 2.2 0 0 0 4 0"/></svg>
+        <b data-i="f7.t">Agents that wake up on a message</b>
+        <p data-i="f7.d">An agent in T3 Code attaches itself to a chat and is woken when a message arrives. No polling, no scripts. <a href="https://github.com/lubluniky/tgmcp-one#watching-a-chat">How it works</a></p>
+      </li>
     </ul>
   </section>
 
@@ -538,6 +545,8 @@ footer a:hover{color:var(--fg)}
       "f5.d": "Сесії залишаються у вас, у каталозі даних, який читає лише ваш користувач.",
       "f6.t": "Локально або віддалено",
       "f6.d": "Клієнти на тій самій машині підключаються через stdio, інші через HTTP з токеном доступу.",
+      "f7.t": "Агент прокидається від повідомлення",
+      "f7.d": "Агент у T3 Code сам приєднується до чату й прокидається, коли приходить повідомлення. Без опитувань і скриптів. <a href=\"https://github.com/lubluniky/tgmcp-one#watching-a-chat\">Як це працює</a>",
       "sec.h": "Ви даєте програмі ключі від свого акаунта Telegram.",
       "sec.p": "Усе, що читає інструмент, потрапляє до вашого ШІ-клієнта і далі до провайдера моделі. Будь-хто, хто може вам написати, може підсунути моделі свій текст, тому давайте клієнтам найнижчий рівень доступу, якого вистачає для завдання.",
       "sec.more": "Спершу прочитайте розділ про безпеку",
@@ -588,6 +597,8 @@ footer a:hover{color:var(--fg)}
       "f5.d": "Сессии остаются у вас, в каталоге данных, который читает только ваш пользователь.",
       "f6.t": "Локально или удалённо",
       "f6.d": "Клиенты на той же машине подключаются по stdio, остальные по HTTP с токеном доступа.",
+      "f7.t": "Агент просыпается от сообщения",
+      "f7.d": "Агент в T3 Code сам подключается к чату и просыпается, когда приходит сообщение. Без опросов и скриптов. <a href=\"https://github.com/lubluniky/tgmcp-one#watching-a-chat\">Как это работает</a>",
       "sec.h": "Вы даёте программе ключи от своего аккаунта Telegram.",
       "sec.p": "Всё, что читает инструмент, уходит вашему ИИ-клиенту и дальше провайдеру модели. Любой, кто может вам написать, может подсунуть модели свой текст, поэтому давайте клиентам самый низкий уровень доступа, которого хватает для задачи.",
       "sec.more": "Сначала прочитайте раздел о безопасности",

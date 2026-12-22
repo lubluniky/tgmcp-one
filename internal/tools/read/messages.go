@@ -309,7 +309,12 @@ func getMessages(ctx context.Context, c *toolkit.Call, in getMessagesIn) (Messag
 	if in.TopicID != 0 {
 		return readHistory(ctx, acc, peer, w, repliesFetcher(acc, peer, in.TopicID))
 	}
-	return readHistory(ctx, acc, peer, w, func(ctx context.Context, w window) (tg.MessagesMessagesClass, error) {
+	return readHistory(ctx, acc, peer, w, chatFetcher(acc, peer))
+}
+
+// chatFetcher reads the history of a chat.
+func chatFetcher(acc core.Account, peer peers.Peer) historyFetcher {
+	return func(ctx context.Context, w window) (tg.MessagesMessagesClass, error) {
 		return acc.API().MessagesGetHistory(ctx, &tg.MessagesGetHistoryRequest{
 			Peer:       peer.InputPeer(),
 			OffsetID:   w.offsetID,
@@ -317,7 +322,61 @@ func getMessages(ctx context.Context, c *toolkit.Call, in getMessagesIn) (Messag
 			AddOffset:  w.addOffset,
 			Limit:      w.limit,
 		})
-	})
+	}
+}
+
+// NewMessages is a page of a chat read forward from a known position.
+type NewMessages struct {
+	Chat *toolkit.Chat
+	// Messages are in reading order: oldest first.
+	Messages []*toolkit.Message
+	// UpTo is the ID to pass as afterID to read on, 0 if nothing was read.
+	UpTo int
+	// More tells that newer messages are waiting after UpTo.
+	More bool
+}
+
+// LatestID returns the ID of the newest message of a chat, 0 if it is empty.
+func LatestID(ctx context.Context, acc core.Account, peer peers.Peer) (int, error) {
+	w, err := historyArgs{Limit: 1}.window()
+	if err != nil {
+		return 0, err
+	}
+	res, err := chatFetcher(acc, peer)(ctx, w)
+	if err != nil {
+		return 0, err
+	}
+	latest := 0
+	for _, m := range unpackMessages(res).messages {
+		latest = max(latest, messageID(m))
+	}
+	return latest, nil
+}
+
+// ReadAfter reads the messages of a chat newer than the message afterID, for
+// tools that keep a position in a chat themselves. With afterID 0 it reads
+// from the first message of the chat. limit is bounded as in get_messages.
+func ReadAfter(ctx context.Context, acc core.Account, peer peers.Peer, afterID, limit int) (NewMessages, error) {
+	w, err := historyArgs{AfterID: afterID, FromStart: afterID == 0, Limit: limit}.window()
+	if err != nil {
+		return NewMessages{}, err
+	}
+	res, err := readHistory(ctx, acc, peer, w, chatFetcher(acc, peer))
+	if err != nil {
+		return NewMessages{}, err
+	}
+	out := NewMessages{Chat: res.Chat, Messages: res.Messages}
+	for _, m := range res.Messages {
+		out.UpTo = max(out.UpTo, m.ID)
+	}
+	if w.forward && res.NextCursor != "" {
+		var cur historyCursor
+		if err := toolkit.DecodeCursor(res.NextCursor, &cur); err != nil {
+			return NewMessages{}, err
+		}
+		out.UpTo, out.More = cur.After, true
+	}
+	return out, nil
 }
 
 // repliesFetcher reads the thread that starts at a message: a forum topic,
