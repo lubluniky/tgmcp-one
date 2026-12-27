@@ -233,6 +233,17 @@ func sendAlbum(ctx context.Context, c *toolkit.Call, in sendAlbumIn) (messagesRe
 			if resolvedKind == "" || resolvedKind == fileAuto {
 				resolvedKind = kindByExtension(filepath.Ext(name))
 			}
+			// uploadedMedia opens and checks the file again. Here it is only
+			// about not uploading the files before one that cannot be sent.
+			f, size, err := policy.open(resolved)
+			if err != nil {
+				return messagesResult{}, err
+			}
+			_ = f.Close()
+			if resolvedKind == filePhoto && size > maxPhotoSize {
+				return messagesResult{}, toolkit.UserError("files[%d]: the file is %d MB, Telegram accepts photos up to %d MB: "+
+					"send the files with type \"document\".", i, size>>20, maxPhotoSize>>20)
+			}
 		}
 
 		itemGroup := albumGroup(resolvedKind)

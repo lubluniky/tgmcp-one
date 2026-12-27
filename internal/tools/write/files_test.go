@@ -688,6 +688,26 @@ func TestSendAlbumValidationAndPathRules(t *testing.T) {
 			"files": []args{{"path": img, "type": "document"}, {"path": session, "type": "document"}},
 		}, "data directory cannot be sent")
 	})
+
+	t.Run("second file that cannot be sent aborts before any upload", func(t *testing.T) {
+		empty := writeFile(t, dir, "empty.pdf", "")
+		folder := filepath.Join(dir, "folder.pdf")
+		require.NoError(t, os.Mkdir(folder, 0o700))
+		for path, want := range map[string]string{empty: "empty", folder: "is a directory"} {
+			// No Telegram requests are scripted: the first file must not upload.
+			newEnv(t).callErr("send_album", args{"chat": userRef, "files": []args{{"path": doc}, {"path": path}}}, want)
+		}
+	})
+
+	t.Run("second photo over 10 MB aborts before any upload", func(t *testing.T) {
+		big := filepath.Join(dir, "big.png")
+		f, err := os.Create(big)
+		require.NoError(t, err)
+		require.NoError(t, f.Truncate(maxPhotoSize+1))
+		require.NoError(t, f.Close())
+		// No Telegram requests are scripted: the first photo must not upload.
+		newEnv(t).callErr("send_album", args{"chat": userRef, "files": []args{{"path": img}, {"path": big}}}, "files[1]: the file is 10 MB")
+	})
 }
 
 func TestKindByExtension(t *testing.T) {

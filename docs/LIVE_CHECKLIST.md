@@ -86,6 +86,8 @@ session and terminate it.
       variation selector; it is the same reaction.)
 - [ ] `send_file`: a photo and a document from the download folder; a video
       (how is it shown without duration and dimensions?); by `url`.
+- [ ] `send_album`: two photos with a caption; a photo and a video; two
+      documents; a caption over 1024 characters from a Premium account.
 - [ ] `send_message` with `schedule_at`, `list_scheduled_messages`,
       `delete_scheduled_messages`.
 - [x] `forward_messages` to Saved Messages. (2026-11-16)
