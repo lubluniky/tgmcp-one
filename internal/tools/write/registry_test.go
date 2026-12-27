@@ -19,7 +19,7 @@ import (
 var (
 	writeTools = []string{
 		"send_message", "edit_message", "forward_messages", "mark_read", "send_reaction", "pin_message",
-		"unpin_message", "save_draft", "send_file", "click_button", "send_poll", "vote_poll", "join_chat",
+		"unpin_message", "save_draft", "send_file", "send_album", "click_button", "send_poll", "vote_poll", "join_chat",
 		"create_group", "edit_chat", "mute_chat", "unmute_chat", "archive_chat", "unarchive_chat",
 		"add_chat_members", "add_contact", "update_profile",
 	}
@@ -135,6 +135,7 @@ func TestReadOnlyAccountRejectsEveryTool(t *testing.T) {
 			"chat": userRef, "from_chat": userRef, "to_chat": userRef, "user": userRef, "users": []string{userRef},
 			"message_id": 1, "message_ids": []int{1}, "text": "x", "for_everyone": true, "title": "x",
 			"first_name": "x", "question": "q", "options": []string{"a", "b"},
+			"files": []map[string]any{{"url": "https://example.com/a.png"}, {"url": "https://example.com/b.png"}},
 		}
 		if name == "vote_poll" {
 			a["options"] = []int{0}
