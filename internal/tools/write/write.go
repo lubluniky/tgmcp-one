@@ -38,10 +38,12 @@ import (
 
 // Limits enforced before a request is sent.
 const (
-	// maxTextLength and maxCaptionLength are the Telegram limits of a message
-	// text and of a media caption, in UTF-16 code units after formatting.
-	maxTextLength    = 4096
-	maxCaptionLength = 1024
+	// maxTextLength, maxCaptionLength and maxPremiumCaptionLength are the
+	// Telegram limits of a message text and of a media caption, in UTF-16 code
+	// units after formatting.
+	maxTextLength           = 4096
+	maxCaptionLength        = 1024
+	maxPremiumCaptionLength = 4096
 	// maxMessageIDs caps the message IDs of one call (the Telegram limit of
 	// forwardMessages and deleteMessages).
 	maxMessageIDs = 100
@@ -103,6 +105,16 @@ func open(ctx context.Context, c *toolkit.Call, account, chat string) (core.Acco
 		return nil, nil, err
 	}
 	return acc, peer, nil
+}
+
+// captionLimit returns the media caption length limit for acc, in UTF-16 code
+// units after formatting: 1024 for a standard account and up to 4096 for a
+// Telegram Premium account.
+func captionLimit(acc core.Account) int {
+	if acc.Info().Premium {
+		return maxPremiumCaptionLength
+	}
+	return maxCaptionLength
 }
 
 // hasFullAccess reports whether the caller has the access level of the
