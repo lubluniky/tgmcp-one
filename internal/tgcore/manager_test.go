@@ -335,7 +335,7 @@ func TestAuthLostWhileRunning(t *testing.T) {
 	st, err = env.m.LoginSubmitCode(ctx, id, "12345")
 	require.NoError(t, err)
 	require.Equal(t, core.LoginStepDone, st.Step, st.Error)
-	require.Equal(t, core.StateReady, env.accountState(id))
+	env.ready(id)
 	require.Len(t, env.m.Accounts(), 1)
 	require.NoError(t, acc.Ready(), "the same Account object is usable again")
 }

@@ -105,7 +105,7 @@ func TestLoginWithCode(t *testing.T) {
 	require.Empty(t, st.Error)
 	require.NotNil(t, st.Account)
 	require.Equal(t, id, st.Account.ID)
-	require.Equal(t, core.StateReady, st.Account.State)
+	env.ready(id)
 	require.Equal(t, int64(1001), st.Account.UserID)
 	require.Equal(t, "User1001", st.Account.FirstName)
 	require.Equal(t, "Tester", st.Account.LastName)
@@ -156,7 +156,7 @@ func TestLoginWithCode(t *testing.T) {
 	require.NoError(t, env.m.LoginCancel(ctx, id))
 	_, err = env.m.LoginStatus(id)
 	require.ErrorIs(t, err, core.ErrNoLogin)
-	require.Equal(t, core.StateReady, env.accountState(id), "canceling a finished login changes nothing")
+	env.ready(id) // canceling a finished login changes nothing
 
 	var logins, accounts int
 	for len(events) > 0 {
@@ -411,7 +411,7 @@ func TestLoginQR(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, int64(1002), st.Account.UserID)
 	require.Empty(t, st.QRURL)
-	require.Equal(t, core.StateReady, env.accountState(id))
+	env.ready(id)
 	rec, ok := env.store.Account(id)
 	require.True(t, ok)
 	require.Equal(t, "15550000002", rec.Phone)

@@ -24,7 +24,7 @@ func registerMessageTools(r *toolkit.Registry) {
 			"lists and headings are not Telegram formatting and arrive as typed, with the indentation of nested list items kept; " +
 			"a tab becomes four spaces in every format; pass format \"plain\" to send the text without formatting, with every other character as written. " +
 			"Every call sends a new message: never repeat a call that succeeded. " +
-			"Returns the sent message with its ID. To send a photo or a file use send_file.",
+			"Returns the sent message with its ID. To send a photo or a file use send_file, or send_album for 2 to 10 files together.",
 		Class: core.ClassWrite,
 	}, sendMessage)
 
@@ -189,7 +189,7 @@ type editMessageIn struct {
 	toolkit.AccountArg
 	Chat          string `json:"chat" jsonschema:"Chat of the message: a chat ID from list_chats, an @username, a t.me link, a phone number of a contact, or \"me\"."`
 	MessageID     int    `json:"message_id" jsonschema:"ID of the message to edit."`
-	Text          string `json:"text" jsonschema:"The complete new text (or caption), at most 4096 characters for a text message and 1024 for a caption."`
+	Text          string `json:"text" jsonschema:"The complete new text (or caption), at most 4096 characters for a text message and 1024 for a caption (up to 4096 for Telegram Premium accounts)."`
 	Format        string `json:"format,omitempty" jsonschema:"How to interpret the text, as in send_message: \"markdown\" (default; lists and headings stay as typed, indentation included), \"html\" or \"plain\" (no formatting). A tab becomes four spaces in every format."`
 	NoLinkPreview bool   `json:"no_link_preview,omitempty" jsonschema:"Do not attach a preview of the first link in the text."`
 }

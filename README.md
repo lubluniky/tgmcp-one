@@ -37,7 +37,8 @@ Map local account IDs to numeric Telegram user IDs from `list_accounts`.
 Only new owner messages starting with an exact configured token qualify.
 Edits, forwarded messages, scheduled messages, channel posts and uncertain
 origins are skipped. The daemon conservatively skips commands during sends
-and for about five seconds after an update-producing RPC. Other logged-in
+and for about five seconds after an update-producing RPC, or a minute when
+Telegram's answer to it got lost. Other logged-in
 sessions of the same account can also issue commands. Protect them accordingly.
 
 Set `needs_input` to require text or a reply. Invalid commands are left unchanged.

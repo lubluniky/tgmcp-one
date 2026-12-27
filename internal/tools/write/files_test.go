@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/lubluniky/tgmcp-one/internal/config"
+	"github.com/lubluniky/tgmcp-one/internal/core"
 	"github.com/lubluniky/tgmcp-one/internal/toolkit"
 	"github.com/lubluniky/tgmcp-one/internal/toolkit/toolkittest"
 )
@@ -499,14 +500,214 @@ func TestSendFileLimits(t *testing.T) {
 	assert.EqualValues(t, 4000*524288, maxUploadSize)
 
 	e := newEnv(t)
+	found := map[string]bool{}
 	for _, spec := range e.Registry.Specs() {
-		if spec.Name == "send_file" {
-			assert.Equal(t, sendFileTimeout, spec.Timeout)
-			assert.Greater(t, spec.Timeout, toolkit.DefaultCallTimeout)
-			return
+		if spec.Name == "send_file" || spec.Name == "send_album" {
+			assert.Equal(t, sendFileTimeout, spec.Timeout, spec.Name)
+			assert.Greater(t, spec.Timeout, toolkit.DefaultCallTimeout, spec.Name)
+			found[spec.Name] = true
 		}
 	}
-	t.Fatal("send_file is not registered")
+	assert.True(t, found["send_file"], "send_file is not registered")
+	assert.True(t, found["send_album"], "send_album is not registered")
+}
+
+func TestSendFilePremiumCaptionLimit(t *testing.T) {
+	dir := t.TempDir()
+	file := writeFile(t, dir, "pic.png", "png-bytes")
+	longCaption := strings.Repeat("a", 2000)
+
+	t.Run("standard account enforces 1024", func(t *testing.T) {
+		newEnv(t).callErr("send_file", args{"chat": userRef, "path": file, "caption": longCaption, "format": "plain"}, "limit is 1024")
+	})
+
+	t.Run("premium account allows up to 4096", func(t *testing.T) {
+		e := newEnv(t)
+		e.Account.Update(func(info *core.AccountInfo) { info.Premium = true })
+		expectUpload(e, "png-bytes", func(req *tg.MessagesSendMediaRequest) {
+			assert.Equal(t, longCaption, req.Message)
+		})
+		e.call("send_file", args{"chat": userRef, "path": file, "caption": longCaption, "format": "plain"})
+
+		tooLong := strings.Repeat("a", maxPremiumCaptionLength+1)
+		e.callErr("send_file", args{"chat": userRef, "path": file, "caption": tooLong, "format": "plain"}, "limit is 4096")
+	})
+}
+
+func uploadedPhotoResult(id, hash int64) *tg.MessageMediaPhoto {
+	return &tg.MessageMediaPhoto{
+		Photo: &tg.Photo{
+			ID:            id,
+			AccessHash:    hash,
+			FileReference: []byte("ref"),
+			DCID:          2,
+		},
+	}
+}
+
+func uploadedDocResult(id, hash int64) *tg.MessageMediaDocument {
+	return &tg.MessageMediaDocument{
+		Document: &tg.Document{
+			ID:            id,
+			AccessHash:    hash,
+			FileReference: []byte("ref"),
+			MimeType:      "application/pdf",
+			DCID:          2,
+		},
+	}
+}
+
+func TestSendAlbumLocalFiles(t *testing.T) {
+	t.Run("two local photos with caption on first item", func(t *testing.T) {
+		e := newEnv(t)
+		dir := t.TempDir()
+		p1 := writeFile(t, dir, "01.png", "png-one")
+		p2 := writeFile(t, dir, "02.png", "png-two")
+
+		expect(e, &tg.BoolTrue{}, func(req *tg.UploadSaveFilePartRequest) {
+			assert.Equal(t, []byte("png-one"), req.Bytes)
+		})
+		expect(e, uploadedPhotoResult(101, 201), func(req *tg.MessagesUploadMediaRequest) {
+			assert.Equal(t, superPeer, req.Peer)
+			_, ok := req.Media.(*tg.InputMediaUploadedPhoto)
+			assert.True(t, ok, "media is %T", req.Media)
+		})
+		expect(e, &tg.BoolTrue{}, func(req *tg.UploadSaveFilePartRequest) {
+			assert.Equal(t, []byte("png-two"), req.Bytes)
+		})
+		expect(e, uploadedPhotoResult(102, 202), func(req *tg.MessagesUploadMediaRequest) {
+			assert.Equal(t, superPeer, req.Peer)
+			_, ok := req.Media.(*tg.InputMediaUploadedPhoto)
+			assert.True(t, ok, "media is %T", req.Media)
+		})
+		expect(e, &tg.Updates{Updates: []tg.UpdateClass{
+			&tg.UpdateNewChannelMessage{Message: &tg.Message{ID: 501, PeerID: &tg.PeerChannel{ChannelID: superID}, Message: "hello album", Out: true, Date: 1700000000}},
+			&tg.UpdateNewChannelMessage{Message: &tg.Message{ID: 502, PeerID: &tg.PeerChannel{ChannelID: superID}, Out: true, Date: 1700000000}},
+		}}, func(req *tg.MessagesSendMultiMediaRequest) {
+			assert.Equal(t, superPeer, req.Peer)
+			assert.True(t, req.Silent)
+			assert.Equal(t, &tg.InputReplyToMessage{ReplyToMsgID: 9}, req.ReplyTo)
+			if !assert.Len(t, req.MultiMedia, 2) {
+				return
+			}
+			assert.Equal(t, "hello album", req.MultiMedia[0].Message)
+			assert.Equal(t, []tg.MessageEntityClass{&tg.MessageEntityBold{Offset: 6, Length: 5}}, req.MultiMedia[0].Entities)
+			assert.Empty(t, req.MultiMedia[1].Message)
+			assert.Empty(t, req.MultiMedia[1].Entities)
+			assert.NotZero(t, req.MultiMedia[0].RandomID)
+			assert.NotZero(t, req.MultiMedia[1].RandomID)
+			assert.NotEqual(t, req.MultiMedia[0].RandomID, req.MultiMedia[1].RandomID)
+			m0, ok0 := req.MultiMedia[0].Media.(*tg.InputMediaPhoto)
+			m1, ok1 := req.MultiMedia[1].Media.(*tg.InputMediaPhoto)
+			if assert.True(t, ok0) && assert.True(t, ok1) {
+				assert.Equal(t, &tg.InputPhoto{ID: 101, AccessHash: 201, FileReference: []byte("ref")}, m0.ID)
+				assert.Equal(t, &tg.InputPhoto{ID: 102, AccessHash: 202, FileReference: []byte("ref")}, m1.ID)
+			}
+		})
+
+		out := e.call("send_album", args{
+			"chat":     superRef,
+			"files":    []args{{"path": p1}, {"path": p2}},
+			"caption":  "hello **album**",
+			"silent":   true,
+			"reply_to": 9,
+		})
+		msgs, ok := out["messages"].([]any)
+		require.True(t, ok)
+		require.Len(t, msgs, 2)
+		assert.EqualValues(t, 501, number(t, msgs[0], "id"))
+		assert.EqualValues(t, 502, number(t, msgs[1], "id"))
+	})
+
+	t.Run("premium account allows 2000-char album caption", func(t *testing.T) {
+		e := newEnv(t)
+		e.Account.Update(func(info *core.AccountInfo) { info.Premium = true })
+		dir := t.TempDir()
+		p1 := writeFile(t, dir, "a.pdf", "pdf-1")
+		p2 := writeFile(t, dir, "b.pdf", "pdf-2")
+		caption := strings.Repeat("b", 2000)
+
+		expect(e, &tg.BoolTrue{}, func(*tg.UploadSaveFilePartRequest) {})
+		expect(e, uploadedDocResult(201, 301), func(*tg.MessagesUploadMediaRequest) {})
+		expect(e, &tg.BoolTrue{}, func(*tg.UploadSaveFilePartRequest) {})
+		expect(e, uploadedDocResult(202, 302), func(*tg.MessagesUploadMediaRequest) {})
+		expect(e, &tg.Updates{Updates: []tg.UpdateClass{
+			&tg.UpdateNewMessage{Message: &tg.Message{ID: 601, PeerID: &tg.PeerUser{UserID: userID}, Message: caption, Out: true, Date: 1700000000}},
+			&tg.UpdateNewMessage{Message: &tg.Message{ID: 602, PeerID: &tg.PeerUser{UserID: userID}, Out: true, Date: 1700000000}},
+		}}, func(req *tg.MessagesSendMultiMediaRequest) {
+			if assert.Len(t, req.MultiMedia, 2) {
+				assert.Equal(t, caption, req.MultiMedia[0].Message)
+			}
+		})
+		e.call("send_album", args{
+			"chat":    userRef,
+			"files":   []args{{"path": p1}, {"path": p2}},
+			"caption": caption,
+			"format":  "plain",
+		})
+	})
+}
+
+func TestSendAlbumValidationAndPathRules(t *testing.T) {
+	dir := t.TempDir()
+	img := writeFile(t, dir, "a.png", "x")
+	vid := writeFile(t, dir, "b.mp4", "x")
+	doc := writeFile(t, dir, "c.pdf", "x")
+
+	many := make([]args, maxAlbumFiles+1)
+	for i := range many {
+		many[i] = args{"path": img}
+	}
+
+	cases := []struct {
+		name string
+		args args
+		want string
+	}{
+		{"too few files", args{"chat": userRef, "files": []args{{"path": img}}}, "at least 2"},
+		{"too many files", args{"chat": userRef, "files": many}, "at most 10"},
+		{"missing path and url", args{"chat": userRef, "files": []args{{"path": img}, {}}}, "exactly one of path"},
+		{"both path and url", args{"chat": userRef, "files": []args{{"path": img}, {"path": img, "url": "https://example.com/a.png"}}}, "exactly one of path"},
+		{"voice disallowed", args{"chat": userRef, "files": []args{{"path": img}, {"path": img, "type": "voice"}}}, "voice messages cannot be sent in an album"},
+		{"mixed photo and document", args{"chat": userRef, "files": []args{{"path": img}, {"path": doc}}}, "cannot be mixed"},
+		{"mixed video and document", args{"chat": userRef, "files": []args{{"path": vid}, {"path": doc}}}, "cannot be mixed"},
+		{"caption too long on standard account", args{"chat": userRef, "files": []args{{"path": img}, {"path": img}}, "caption": strings.Repeat("a", 1025), "format": "plain"}, "limit is 1024"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			newEnv(t).callErr("send_album", tc.args, tc.want)
+		})
+	}
+
+	t.Run("second forbidden file aborts before any upload", func(t *testing.T) {
+		e := newEnv(t)
+		session := writeFile(t, filepath.Join(e.DataDir, "accounts", "main"), "session.json", "auth key")
+		// No Telegram requests are scripted: even the first allowed file must not upload.
+		e.callErr("send_album", args{
+			"chat":  userRef,
+			"files": []args{{"path": img, "type": "document"}, {"path": session, "type": "document"}},
+		}, "data directory cannot be sent")
+	})
+
+	t.Run("second file that cannot be sent aborts before any upload", func(t *testing.T) {
+		empty := writeFile(t, dir, "empty.pdf", "")
+		folder := filepath.Join(dir, "folder.pdf")
+		require.NoError(t, os.Mkdir(folder, 0o700))
+		for path, want := range map[string]string{empty: "empty", folder: "is a directory"} {
+			// No Telegram requests are scripted: the first file must not upload.
+			newEnv(t).callErr("send_album", args{"chat": userRef, "files": []args{{"path": doc}, {"path": path}}}, want)
+		}
+	})
+
+	t.Run("second photo over 10 MB aborts before any upload", func(t *testing.T) {
+		big := filepath.Join(dir, "big.png")
+		f, err := os.Create(big)
+		require.NoError(t, err)
+		require.NoError(t, f.Truncate(maxPhotoSize+1))
+		require.NoError(t, f.Close())
+		// No Telegram requests are scripted: the first photo must not upload.
+		newEnv(t).callErr("send_album", args{"chat": userRef, "files": []args{{"path": img}, {"path": big}}}, "files[1]: the file is 10 MB")
+	})
 }
 
 func TestKindByExtension(t *testing.T) {

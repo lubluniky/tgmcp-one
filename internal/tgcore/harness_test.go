@@ -454,6 +454,7 @@ func (e *testEnv) signIn(phone string, user *tg.User) string {
 	st, err = e.m.LoginSubmitCode(ctx, st.AccountID, "12345")
 	require.NoError(e.t, err)
 	require.Equal(e.t, core.LoginStepDone, st.Step, st.Error)
+	e.ready(st.AccountID)
 	return st.AccountID
 }
 

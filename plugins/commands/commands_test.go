@@ -146,3 +146,23 @@ func TestWakeBudgetAndBadInput(t *testing.T) {
 	}
 	require.Empty(t, s.due(e.Manager, now))
 }
+
+// Saved Messages: Telegram sends neither the out flag nor from_id.
+func TestSavedMessagesWithoutFromID(t *testing.T) {
+	now := time.Now()
+	msg := func(peer int64) *tg.Message {
+		return &tg.Message{ID: 1, Date: int(now.Unix()), PeerID: &tg.PeerUser{UserID: peer}, Message: ".h"}
+	}
+	start := now.Add(-time.Minute)
+	if !eligible(msg(7), 7, tg.Entities{}, start, now) {
+		t.Error("own Saved Messages command rejected")
+	}
+	if eligible(msg(8), 7, tg.Entities{}, start, now) {
+		t.Error("incoming message from another user accepted")
+	}
+	fwd := msg(7)
+	fwd.SetFwdFrom(tg.MessageFwdHeader{})
+	if eligible(fwd, 7, tg.Entities{}, start, now) {
+		t.Error("forward accepted")
+	}
+}

@@ -8,6 +8,7 @@ import (
 	"github.com/gotd/td/bin"
 	"github.com/gotd/td/telegram"
 	"github.com/gotd/td/tg"
+	"github.com/gotd/td/tgerr"
 )
 
 // Private chats and basic groups share the account's ID space. Each channel
@@ -98,8 +99,17 @@ func (g *writeGuard) record(in bin.Encoder, result tg.UpdatesClass) {
 	}
 }
 
+// How long after a write a new message still counts as written by this daemon,
+// in seconds. When the answer of Telegram got lost nobody knows the ID of the
+// message, and the clocks may differ: then no message is taken for one that
+// the owner wrote for as long as a command stays valid.
+const (
+	writeMargin      = 5
+	unansweredMargin = 65
+)
+
 func (g *writeGuard) Handle(next tg.Invoker) telegram.InvokeFunc {
-	return func(ctx context.Context, in bin.Encoder, out bin.Decoder) error {
+	return func(ctx context.Context, in bin.Encoder, out bin.Decoder) (err error) {
 		box, updates := out.(*tg.UpdatesBox)
 		_, editing := in.(*tg.MessagesEditMessageRequest)
 		if !updates || editing {
@@ -109,10 +119,14 @@ func (g *writeGuard) Handle(next tg.Invoker) telegram.InvokeFunc {
 		g.active++
 		g.mu.Unlock()
 		defer func() {
+			margin := int64(writeMargin)
+			if _, answered := tgerr.As(err); err != nil && !answered {
+				margin = unansweredMargin
+			}
 			g.mu.Lock()
 			defer g.mu.Unlock()
 			g.record(in, box.Updates)
-			g.through = max(g.through, time.Now().Unix()+5)
+			g.through = max(g.through, time.Now().Unix()+margin)
 			g.active--
 		}()
 		return next.Invoke(ctx, in, out)

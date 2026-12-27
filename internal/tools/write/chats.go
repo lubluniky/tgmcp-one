@@ -155,7 +155,7 @@ func joinChat(ctx context.Context, c *toolkit.Call, in joinChatIn) (chatResult, 
 		return chatResult{}, toolkit.UserError("%q is a %s: only public groups and channels can be joined by name. "+
 			"A basic group is joined through its invite link.", ref, chatKind(peer))
 	}
-	res, err := acc.API().ChannelsJoinChannel(ctx, channel.InputChannel())
+	res, err := acc.API().ChannelsJoinChannel(ctx, &tg.ChannelsJoinChannelRequest{Channel: channel.InputChannel()})
 	return joinResult(acc, channel, res, err)
 }
 

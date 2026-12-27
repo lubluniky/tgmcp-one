@@ -2,6 +2,7 @@ package tgcore
 
 import (
 	"context"
+	"encoding/json"
 	"log/slog"
 	"os"
 	"strings"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/gotd/td/session"
 	"github.com/gotd/td/tg"
 	"github.com/gotd/td/tgtest"
 
@@ -110,6 +112,14 @@ func (e *testEnv) signOut(id string, userID int64) {
 	eventually(e.t, "the account to need a login", func() bool { return e.accountState(id) == core.StateAuthRequired })
 }
 
+// ready waits until the account is ready. gotd reports the connection from a
+// goroutine of its own, so the account of a finished login can still be
+// connecting for a moment: the answer to the login may arrive first.
+func (e *testEnv) ready(id string) {
+	e.t.Helper()
+	eventually(e.t, "the account to be ready", func() bool { return e.accountState(id) == core.StateReady })
+}
+
 // sessionSaved waits until gotd has saved the session of the account, so that
 // what a test does next does not depend on when that happens.
 func (e *testEnv) sessionSaved(id string) []byte {
@@ -121,6 +131,18 @@ func (e *testEnv) sessionSaved(id string) []byte {
 		return err == nil && len(data) > 0
 	})
 	return data
+}
+
+// sessionWithoutUser decodes a session file and leaves out the user. gotd
+// asks who the user is when it connects, and adds the user to the file only
+// if that answer comes after the login: a test cannot wait for it.
+func sessionWithoutUser(t *testing.T, file []byte) session.Data {
+	t.Helper()
+	var saved struct{ Data session.Data }
+	require.NoError(t, json.Unmarshal(file, &saved))
+	require.NotEmpty(t, saved.Data.AuthKey)
+	saved.Data.UserID, saved.Data.Bot = 0, false
+	return saved.Data
 }
 
 // gone reports whether nothing is left at the path.
@@ -259,7 +281,7 @@ func (e *testEnv) signInAgain(id string) string {
 	st, err = e.m.LoginSubmitCode(ctx, st.AccountID, "12345")
 	require.NoError(e.t, err)
 	require.Equal(e.t, core.LoginStepDone, st.Step, st.Error)
-	require.Equal(e.t, core.StateReady, e.accountState(st.AccountID))
+	e.ready(st.AccountID)
 	return st.AccountID
 }
 
@@ -540,7 +562,7 @@ func TestReloadWaitsForAClientThatDoesNotStop(t *testing.T) {
 	ctx := testCtx(t)
 	id := env.signIn(racePhone, testUser(raceUserID, racePhone))
 	acc := env.rawAccount(id)
-	session := env.sessionSaved(id)
+	before := env.sessionSaved(id)
 	rt := acc.current()
 	release := holdClient(t, rt)
 
@@ -559,7 +581,7 @@ func TestReloadWaitsForAClientThatDoesNotStop(t *testing.T) {
 	require.Equal(t, msgStillStopping, acc.Info().Error)
 	now, err := os.ReadFile(env.paths.SessionFile(id))
 	require.NoError(t, err)
-	require.Equal(t, session, now, "the session was touched")
+	require.Equal(t, sessionWithoutUser(t, before), sessionWithoutUser(t, now), "the session was touched")
 
 	release()
 	eventually(t, "the account to start again", func() bool { return env.accountState(id) == core.StateReady })
